@@ -463,7 +463,13 @@ pub fn run_with(
 }
 
 fn serve(server: &Server, shared: &Shared) {
-    for mut request in server.incoming_requests() {
+    for request in server.incoming_requests() {
+        let credential = shared.shared_secret.is_some() || shared.identity_key.is_some();
+        let Some(mut request) =
+            crate::host_guard::screen(request, &server.server_addr(), credential)
+        else {
+            continue;
+        };
         let path = request.url().split('?').next().unwrap_or("").to_string();
 
         // the numbers of the service: closed unless the configuration opens them (then `404`); with the shared secret set (like /state) the caller
@@ -1882,8 +1888,10 @@ mod tests {
     fn a_slow_upload_does_not_stop_the_other_requests() {
         let port = start_test_server();
         let mut slow = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        slow.write_all(b"POST /reconcile HTTP/1.1\r\nHost: x\r\nContent-Length: 500000\r\n\r\n{")
-            .unwrap();
+        slow.write_all(
+            b"POST /reconcile HTTP/1.1\r\nHost: localhost\r\nContent-Length: 500000\r\n\r\n{",
+        )
+        .unwrap();
         thread::sleep(std::time::Duration::from_millis(200));
         let started = std::time::Instant::now();
         assert_eq!(get(port, "/stats").0, 200);
@@ -1900,7 +1908,7 @@ mod tests {
             .unwrap();
         stream
             .write_all(
-                b"POST /reconcile HTTP/1.1\r\nHost: x\r\nContent-Length: 90000000\r\nConnection: close\r\n\r\n",
+                b"POST /reconcile HTTP/1.1\r\nHost: localhost\r\nContent-Length: 90000000\r\nConnection: close\r\n\r\n",
             )
             .unwrap();
         // the node answers at once but keeps the connection open while it

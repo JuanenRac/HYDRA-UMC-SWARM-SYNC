@@ -26,6 +26,7 @@ mod entries;
 mod gossip;
 #[allow(dead_code)] // only the SHA-256 and the HMAC of the signed token are used
 mod hmac;
+mod host_guard;
 mod lamport;
 mod node_writer;
 mod reconcile;
