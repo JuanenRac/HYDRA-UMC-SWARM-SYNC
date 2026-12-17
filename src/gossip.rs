@@ -274,6 +274,112 @@ mod tests {
         assert_eq!((r.status, r.body.as_slice()), (404, &b"nope"[..]));
     }
 
+    /// Serves one canned answer on a loopback port (after reading the whole request) and returns the peer that reaches it.
+    fn serve_once(answer: Vec<u8>) -> Peer {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host_port = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&buf[..n]);
+                if let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&seen[..end]).to_ascii_lowercase();
+                    let want = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if seen.len() >= end + 4 + want {
+                        break;
+                    }
+                }
+            }
+            let _ = stream.write_all(&answer);
+        });
+        Peer {
+            host_port,
+            prefix: String::new(),
+        }
+    }
+
+    fn http(status: &str, body: &[u8]) -> Vec<u8> {
+        let mut answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        answer.extend_from_slice(body);
+        answer
+    }
+
+    fn failure<T>(result: Result<T, String>) -> String {
+        match result {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn a_header_line_without_a_colon_is_skipped() {
+        let r = parse_response(b"HTTP/1.1 200 OK\r\nnot a header\r\nContent-Length: 2\r\n\r\nhi")
+            .unwrap();
+        assert_eq!((r.status, r.body.as_slice()), (200, &b"hi"[..]));
+    }
+
+    #[test]
+    fn pull_reads_the_state_of_a_peer_and_refuses_a_bad_answer() {
+        let peer = serve_once(http("200 OK", br#"{"entries":[]}"#));
+        assert!(pull(&peer, Some("secret")).unwrap().is_empty());
+        let peer = serve_once(http("503 Service Unavailable", b""));
+        assert!(failure(pull(&peer, None)).contains("HTTP 503"));
+        let peer = serve_once(http("200 OK", b"not json"));
+        assert!(failure(pull(&peer, None)).contains("not readable"));
+    }
+
+    #[test]
+    fn time_probe_returns_the_four_instants_and_refuses_a_bad_answer() {
+        let peer = serve_once(http("200 OK", br#"{"recv_us":5,"send_us":7}"#));
+        let (t0, t1, t2, t3) = time_probe(&peer, Some("secret")).unwrap();
+        assert_eq!((t1, t2), (5, 7));
+        assert!(t0 <= t3);
+        let peer = serve_once(http("404 Not Found", b""));
+        assert!(failure(time_probe(&peer, None)).contains("HTTP 404 to the clock probe"));
+        let peer = serve_once(http("200 OK", b"[]"));
+        assert!(failure(time_probe(&peer, None)).contains("clock answer that is not readable"));
+    }
+
+    #[test]
+    fn push_sends_the_entries_and_reports_a_refusal() {
+        let peer = serve_once(http("200 OK", b"{}"));
+        assert!(push(&peer, Some("secret"), &[]).is_ok());
+        let peer = serve_once(http("500 Internal Server Error", b""));
+        assert!(failure(push(&peer, None, &[])).contains("refused the merge (HTTP 500)"));
+    }
+
+    #[test]
+    fn an_answer_over_the_cap_is_refused() {
+        let peer = serve_once(vec![b'x'; MAX_RESPONSE_BYTES + 100]);
+        assert!(failure(pull(&peer, None)).contains("answered more than"));
+    }
+
+    #[test]
+    fn a_peer_that_is_not_listening_is_an_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host_port = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let peer = Peer {
+            host_port,
+            prefix: String::new(),
+        };
+        assert!(failure(pull(&peer, None)).contains("cannot connect"));
+    }
+
     #[test]
     fn a_broken_response_is_an_error_not_a_panic() {
         for bad in [

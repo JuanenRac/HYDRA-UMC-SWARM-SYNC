@@ -128,6 +128,14 @@ mod tests {
     }
 
     #[test]
+    fn the_overflow_error_explains_itself() {
+        let error = ClockOverflowError;
+        assert!(error.to_string().contains("u64::MAX"));
+        let as_error: &dyn std::error::Error = &error;
+        assert!(as_error.source().is_none());
+    }
+
+    #[test]
     fn observe_refuses_to_wrap_at_u64_max() {
         let mut clock = LamportClock { time: 3 };
         assert_eq!(

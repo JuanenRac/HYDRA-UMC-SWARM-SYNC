@@ -4,6 +4,8 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+- **Tests of the exchange with a peer and of the clock error, and a higher coverage floor:** `pull`, `push` and `time_probe` are tested against a canned peer on a loopback port (a good answer, an answer with another status, a body that cannot be read, an answer over the size cap, a peer that is not listening), and so is the message of the clock overflow error and a header line without a colon. The floor of the line coverage goes from 96 to 96.4.
+
 ## [0.2.3] - Hardening and fixes
 
 - **The shared tool lock no longer names the removed workflow:** `tools/shared_tools.lock.json` drops `dashboard-dispatch.yml`, which is not part of the repository any more.
