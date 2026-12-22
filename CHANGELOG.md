@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.2.4] - Peer exchange and typed value edge tests
 
 ### Changed
 
