@@ -6,6 +6,7 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- The lock of the shared tools records the current text of `tools/status_lights.py` and `tools/universal_readme_check.py`.
 - The name and e-mail of the author are now in the file headers.
 
 - **The shared project tool is refreshed:** `doctor` counts a CHANGELOG note written right under the version heading, and the ecosystem release check reports a clear problem when `repositories` is not a list.
