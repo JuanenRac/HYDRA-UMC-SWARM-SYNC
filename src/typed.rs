@@ -312,4 +312,250 @@ mod tests {
         let queued = r#"{"mission_id":"m-2","status":"queued","owner":"orch-a","attempt":0}"#;
         assert_eq!(check_generation("mission/m-2", queued, 1), Ok(()));
     }
+
+    fn mission_json(id: &str, owner: &str, attempt: &str) -> String {
+        format!(
+            r#"{{"mission_id":"{id}","status":"running","owner":"{owner}","attempt":{attempt}}}"#
+        )
+    }
+
+    #[test]
+    fn an_id_is_limited_in_bytes_not_in_characters() {
+        let key = "mission/m-1";
+        // exactly 64 bytes passes, 65 does not
+        assert_eq!(
+            check_value(key, &mission_json("m-1", &"o".repeat(64), "0")),
+            Ok(())
+        );
+        assert!(check_value(key, &mission_json("m-1", &"o".repeat(65), "0")).is_err());
+        // two bytes per character: 32 characters are 64 bytes, 33 are 66
+        assert_eq!(
+            check_value(key, &mission_json("m-1", &"\u{e9}".repeat(32), "0")),
+            Ok(())
+        );
+        assert!(check_value(key, &mission_json("m-1", &"\u{e9}".repeat(33), "0")).is_err());
+        // the id of the key itself is held to the same limit
+        let long_id = "a".repeat(64);
+        let long_key = format!("mission/{long_id}");
+        assert_eq!(
+            check_value(&long_key, &mission_json(&long_id, "o", "0")),
+            Ok(())
+        );
+        let too_long = "a".repeat(65);
+        let too_long_key = format!("mission/{too_long}");
+        assert!(check_value(&too_long_key, &mission_json(&too_long, "o", "0")).is_err());
+        // an owner that is only an escaped tab or a space is empty once trimmed
+        for blank in [r"\t", r"\n", " ", r"\u00a0"] {
+            let why = check_value(key, &mission_json("m-1", blank, "0")).unwrap_err();
+            assert!(why.contains("non-empty"), "{blank}: {why}");
+        }
+    }
+
+    #[test]
+    fn the_empty_id_of_a_key_is_refused() {
+        let why = check_value("mission/", &mission_json("", "o", "0")).unwrap_err();
+        assert!(why.contains("non-empty"), "{why}");
+        let why = check_value("robot_state/", VALID).unwrap_err();
+        assert!(why.contains("the robot of the key"), "{why}");
+        assert!(check_value("robot_state/arm-1/extra", VALID).is_err());
+    }
+
+    #[test]
+    fn the_attempt_is_a_whole_number_of_the_u64_range() {
+        let key = "mission/m-1";
+        for bad in [
+            "true",
+            "null",
+            "\"1\"",
+            "1.0",
+            "1e0",
+            "-1",
+            "[1]",
+            "18446744073709551616",
+        ] {
+            let why = check_value(key, &mission_json("m-1", "o", bad)).unwrap_err();
+            assert!(
+                why.contains("attempt must be a whole number"),
+                "{bad}: {why}"
+            );
+        }
+        // the largest attempt is accepted and its generation does not wrap around
+        let largest = mission_json("m-1", "o", "18446744073709551615");
+        assert_eq!(check_value(key, &largest), Ok(()));
+        assert_eq!(required_generation(key, &largest), Ok(Some(u64::MAX)));
+        assert_eq!(check_generation(key, &largest, u64::MAX), Ok(()));
+        assert!(check_generation(key, &largest, 1).is_err());
+    }
+
+    #[test]
+    fn a_record_that_is_not_an_object_is_refused_with_the_kind_in_the_message() {
+        for text in ["[]", "null", "5", "\"x\"", "true"] {
+            let why = check_value("mission/m-1", text).unwrap_err();
+            assert!(why.starts_with("not a valid mission:"), "{text}: {why}");
+            assert!(why.contains("it must be a JSON object"), "{text}: {why}");
+            let why = check_value("zone_reservation/cell-2", text).unwrap_err();
+            assert!(
+                why.starts_with("not a valid zone reservation:"),
+                "{text}: {why}"
+            );
+        }
+        for text in ["", " ", "{", "{\"mission_id\":"] {
+            let why = check_value("mission/m-1", text).unwrap_err();
+            assert!(why.contains("a mission must be JSON"), "{text:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_final_newline_is_accepted_and_text_after_the_json_is_not() {
+        assert_eq!(check_value("mission/m-1", &format!("{MISSION}\n")), Ok(()));
+        assert_eq!(
+            check_value("mission/m-1", &format!("\r\n {MISSION}\r\n")),
+            Ok(())
+        );
+        assert_eq!(
+            check_value("zone_reservation/cell-2", &format!("{ZONE}\n")),
+            Ok(())
+        );
+        assert_eq!(
+            check_value("robot_state/arm-1", &format!("{VALID}\n")),
+            Ok(())
+        );
+        let why = check_value("mission/m-1", &format!("{MISSION} x")).unwrap_err();
+        assert!(why.contains("must be JSON"), "{why}");
+        assert!(check_value("mission/m-1", &format!("{MISSION}{MISSION}")).is_err());
+    }
+
+    #[test]
+    fn the_fields_of_a_record_must_have_their_json_type() {
+        for bad in [
+            MISSION.replace("\"running\"", "5"),
+            MISSION.replace("\"orch-a\"", "null"),
+            MISSION.replace("\"m-1\"", "1"),
+            MISSION.replace("\"running\"", "true"),
+        ] {
+            assert!(check_value("mission/m-1", &bad).is_err(), "{bad}");
+        }
+        // the expiry of a reservation is a whole number of milliseconds, zero included
+        let zero = ZONE.replace("1700000005000", "0");
+        assert_eq!(check_value("zone_reservation/cell-2", &zero), Ok(()));
+        for bad in ["true", "\"1\"", "-1", "1.5", "1e3", "null"] {
+            let text = ZONE.replace("1700000005000", bad);
+            let why = check_value("zone_reservation/cell-2", &text).unwrap_err();
+            assert!(
+                why.contains("expires_at_ms must be a whole number"),
+                "{bad}: {why}"
+            );
+        }
+        let why = check_value(
+            "zone_reservation/cell-2",
+            &ZONE.replace("\"holder\":\"arm-1\"", "\"holder\":7"),
+        )
+        .unwrap_err();
+        assert!(why.contains("holder must be a non-empty text"), "{why}");
+    }
+
+    #[test]
+    fn an_unknown_field_is_named_before_any_other_problem() {
+        let both = MISSION
+            .replace("m-1", "m-9")
+            .replace("\"attempt\":0", "\"attempt\":0,\"extra\":1");
+        let why = check_value("mission/m-1", &both).unwrap_err();
+        assert!(why.contains("unknown field \"extra\""), "{why}");
+        // a zone reservation does not accept the fields of a mission
+        let why = check_value(
+            "zone_reservation/cell-2",
+            &ZONE.replace("\"attempt\":3", "\"attempt\":3,\"owner\":\"x\""),
+        )
+        .unwrap_err();
+        assert!(why.contains("unknown field \"owner\""), "{why}");
+    }
+
+    #[test]
+    fn a_generation_is_checked_against_the_attempt_at_its_edges() {
+        let why = check_generation("mission/m-1", MISSION, 0).unwrap_err();
+        assert!(why.contains("(1), not 0"), "{why}");
+        assert_eq!(check_generation("zone_reservation/cell-2", ZONE, 4), Ok(()));
+        let why = check_generation("zone_reservation/cell-2", ZONE, 3).unwrap_err();
+        assert!(why.contains("(4), not 3"), "{why}");
+        // a record that is not valid is an error, never a pass
+        let why = check_generation("mission/m-1", "running", 1).unwrap_err();
+        assert!(why.contains("must be JSON"), "{why}");
+        assert!(required_generation("zone_reservation/cell-2", "[]").is_err());
+        // a key that is not typed has no required generation, valid value or not
+        assert_eq!(required_generation("robot_state/arm-1", "{"), Ok(None));
+        assert_eq!(check_generation("robot_state/arm-1", "{", 0), Ok(()));
+    }
+
+    #[test]
+    fn the_prefixes_match_exactly() {
+        for key in [
+            "Mission/m-1",
+            "mission-m-1",
+            "mission",
+            "missions/m-1",
+            "ROBOT_STATE/arm-1",
+            "robot_state",
+            "zone_reservations/z",
+            " mission/m-1",
+        ] {
+            assert_eq!(check_value(key, "not json at all"), Ok(()), "{key}");
+            assert_eq!(
+                required_generation(key, "not json at all"),
+                Ok(None),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_quaternion_length_is_held_to_its_tolerance() {
+        let with_w = |w: &str| VALID.replace("\"w\": 1,", &format!("\"w\": {w},"));
+        // inside 1e-6 of 1, on both sides
+        assert_eq!(check_value("robot_state/arm-1", &with_w("1e0")), Ok(()));
+        assert_eq!(
+            check_value("robot_state/arm-1", &with_w("1.0000005")),
+            Ok(())
+        );
+        assert_eq!(
+            check_value("robot_state/arm-1", &with_w("0.9999995")),
+            Ok(())
+        );
+        // outside it, on both sides
+        for bad in ["1.000002", "0.999998", "0", "-0.5", "1e200"] {
+            let why = check_value("robot_state/arm-1", &with_w(bad)).unwrap_err();
+            assert!(why.contains("not 1"), "{bad}: {why}");
+        }
+        // a negative unit quaternion is as good as its opposite
+        assert_eq!(check_value("robot_state/arm-1", &with_w("-1")), Ok(()));
+        // a part that is not a number is the schema's to refuse
+        assert!(check_value("robot_state/arm-1", &with_w("\"1\"")).is_err());
+        assert!(check_value("robot_state/arm-1", &with_w("null")).is_err());
+    }
+
+    #[test]
+    fn a_robot_state_with_odd_numbers_or_json_is_refused() {
+        for text in ["NaN", "Infinity", "-Infinity", "1e999"] {
+            assert!(
+                check_value("robot_state/arm-1", &VALID.replace("80", text)).is_err(),
+                "{text}"
+            );
+        }
+        // the battery limits are inclusive
+        assert_eq!(
+            check_value("robot_state/arm-1", &VALID.replace("80", "0")),
+            Ok(())
+        );
+        assert_eq!(
+            check_value("robot_state/arm-1", &VALID.replace("80", "100")),
+            Ok(())
+        );
+        for bad in ["100.0000001", "-0.0000001", "true", "null", "\"80\""] {
+            let why = check_value("robot_state/arm-1", &VALID.replace("80", bad)).unwrap_err();
+            assert!(why.contains("battery_percent"), "{bad}: {why}");
+        }
+        for text in ["true", "5", "null", "\"x\"", "{}"] {
+            assert!(check_value("robot_state/arm-1", text).is_err(), "{text}");
+        }
+        assert!(check_value("robot_state/arm-1", &VALID.replace("\"arm-1\"", "1")).is_err());
+    }
 }
