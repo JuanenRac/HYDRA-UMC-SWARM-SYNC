@@ -254,4 +254,54 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn a_window_of_zero_drops_a_tombstone_only_once_a_millisecond_has_passed() {
+        let mut table = DeletedAt::default();
+        let state = map_with_tombstone();
+        table.observe(&state, &[], 1_000);
+        assert!(table.expired(&state, 1_000, 0).is_empty());
+        assert_eq!(table.expired(&state, 1_001, 0).len(), 1);
+    }
+
+    #[test]
+    fn the_largest_window_and_the_largest_age_do_not_wrap_around() {
+        let mut table = DeletedAt::default();
+        let state = map_with_tombstone();
+        table.observe(&state, &[tomb("gone", 2, 2, Some(0))], 5_000);
+        assert_eq!(table.time_of("gone"), Some(0), "the epoch is a valid time");
+        assert!(table.expired(&state, u64::MAX, u64::MAX).is_empty());
+        assert_eq!(table.expired(&state, u64::MAX, u64::MAX - 1).len(), 1);
+        assert!(table.expired(&state, 5_000, u64::MAX).is_empty());
+    }
+
+    #[test]
+    fn a_time_equal_to_now_is_kept_and_an_empty_state_forgets_everything() {
+        let mut table = DeletedAt::default();
+        let state = map_with_tombstone();
+        table.observe(&state, &[tomb("gone", 2, 2, Some(5_000))], 5_000);
+        assert_eq!(table.time_of("gone"), Some(5_000));
+        table.observe(&LwwMap::new(), &[], 6_000);
+        assert_eq!(table.time_of("gone"), None);
+        assert!(table.expired(&state, u64::MAX, 0).is_empty());
+    }
+
+    #[test]
+    fn attach_leaves_a_tombstone_of_another_stamp_as_it_came() {
+        let mut table = DeletedAt::default();
+        let state = map_with_tombstone();
+        table.observe(&state, &[], 1_234);
+        let mut entries = vec![
+            tomb("gone", 9, 2, Some(77)),
+            tomb("gone", 2, 7, None),
+            tomb("unknown", 2, 2, None),
+        ];
+        table.attach(&mut entries);
+        assert_eq!(entries[0].deleted_at_ms, Some(77), "another time stamp");
+        assert_eq!(entries[1].deleted_at_ms, None, "another generation");
+        assert_eq!(entries[2].deleted_at_ms, None, "a key the table lacks");
+        let mut matching = vec![tomb("gone", 2, 2, Some(77))];
+        table.attach(&mut matching);
+        assert_eq!(matching[0].deleted_at_ms, Some(1_234), "ours wins");
+    }
 }

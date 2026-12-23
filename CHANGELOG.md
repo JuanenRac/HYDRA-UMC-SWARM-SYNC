@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [0.2.4] - Peer exchange and typed value edge tests
 
 ### Added
 
@@ -10,12 +10,15 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- The lock of the shared tools records the current text of `tools/status_lights.py` and `tools/universal_readme_check.py`.
 - The name and e-mail of the author are now in the file headers.
 
 - **The shared project tool is refreshed:** `doctor` counts a CHANGELOG note written right under the version heading, and the ecosystem release check reports a clear problem when `repositories` is not a list.
 - **The README is regenerated from its source:** the iOS app is listed as SwiftUI in the related repositories, in the eight languages.
 
 - **Tests of the exchange with a peer and of the clock error, and a higher coverage floor:** `pull`, `push` and `time_probe` are tested against a canned peer on a loopback port (a good answer, an answer with another status, a body that cannot be read, an answer over the size cap, a peer that is not listening), and so is the message of the clock overflow error and a header line without a colon. The floor of the line coverage goes from 96 to 96.8.
+
+- **Edge-case tests of the typed values and of the tombstone dating, 15 new tests:** the 64-byte limit of an id is tested in bytes (a two-byte character counts twice) and at 64 and 65, blank owners, empty ids, an attempt that is not a whole number (bool, null, text, a fraction, an exponent, negative, one over the largest `u64`) and the largest attempt without a wrapping generation, a record that is not an object, a final newline (accepted) and text after the JSON (refused), fields of the wrong JSON type, the order in which an unknown field is named, exact prefixes (case, missing slash), the 1e-6 tolerance of the pose quaternion on both sides (zero, negative and overflowing lengths included), `NaN`/`Infinity`/out-of-range numbers and the inclusive battery limits. For the tombstone dating: a window of zero, the largest window and age without wrap-around, the epoch as a deletion time, a time equal to now, an empty state, and `attach` leaving a tombstone of another stamp untouched. No code changes. Not run on hardware.
 
 ## [0.2.3] - Hardening and fixes
 
