@@ -4,6 +4,10 @@ All notable changes to this project are documented here.
 
 ## [0.2.4] - Peer exchange and typed value edge tests
 
+### Added
+
+- **Tests of the reasons a signed token is refused:** one test gives the exact reason for each defect of the token of the SERVER (malformed parts, a character outside the alphabet, a header or a body that is not an object, the algorithm, the signature, an expiry that is absent, null or already reached, text in the not-before and issued-at claims, the edges that are accepted, no user and no role).
+
 ### Changed
 
 - The lock of the shared tools records the current text of `tools/status_lights.py` and `tools/universal_readme_check.py`.
