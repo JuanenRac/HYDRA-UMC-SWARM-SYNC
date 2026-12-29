@@ -122,6 +122,16 @@ flowchart TD
 
 **型付きのロボット状態。** ノードがキー `robot_state/<robot_id>` で複製するのは、自由な文字列ではなく SDK の `RobotState` です。マップに触れる前（`POST /reconcile` と `POST /merge`）に、値は JSON であり、同梱スキーマ（Draft 2020-12、フォーマット検証あり）を満たし、キーの `robot_id` と単位長のポーズ・クォータニオンを持つ必要があります。満たさない要求は `422` です。削除は常に受け付けられ、他のキーは型なしのままです。ミッションはまだ型付けされていません。
 
+## 🖼️ スクリーンショット
+
+テストベンチで架空のサンプルデータを使って撮影したもので、実際の設備は接続されていません。
+
+<p align="center">
+  <img src="images/screenshots/reconcile.png" alt="状態の調停" width="100%">
+</p>
+
+<p align="center"><em>同じノードを異なる状態で見ている二つのセルが一つの結果に統合され、競合が一覧表示されます。</em></p>
+
 ## 🔒 セキュリティと安全
 
 | 脅威 | 防御 | 場所 |
@@ -261,7 +271,7 @@ HYDRA-UMC-SWARM-SYNC/
 ├── tests/                     startup.rs: 状態ファイルが読めない、最大時間ジャンプが不正、gossip 設定が使えない場合に起動を拒否する
 ├── schemas/                   同梱した SDK 契約の JSON スキーマ
 ├── docs/                      プロジェクトの文書
-├── images/                    バナーと README の図
+├── images/                    README のバナーとスクリーンショット
 ├── systemd/                   サービスユニット
 ├── tools/                     プロジェクトのツールと CI の検査
 ├── .github/                   CI ワークフローと Issue テンプレート

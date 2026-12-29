@@ -122,6 +122,16 @@ flowchart TD
 
 **Typisierter Roboterzustand.** Was ein Knoten unter dem Schlüssel `robot_state/<robot_id>` repliziert, ist ein `RobotState` des SDK und keine freie Zeichenkette: Bevor der Wert die Karte berührt (`POST /reconcile` und `POST /merge`), muss er JSON sein, das mitgelieferte Schema bestehen (Draft 2020-12, Formate geprüft), die `robot_id` des Schlüssels tragen und ein Posen-Quaternion mit Einheitslänge haben; sonst ist die Anfrage ein `422`. Ein Löschen wird immer akzeptiert, und jeder andere Schlüssel bleibt untypisiert. Die Missionen sind noch nicht typisiert.
 
+## 🖼️ Screenshots
+
+Aufgenommen auf einem Prüfstand mit erfundenen Beispieldaten und ohne eine echte Anlage dahinter.
+
+<p align="center">
+  <img src="images/screenshots/reconcile.png" alt="Zustandsabgleich" width="100%">
+</p>
+
+<p align="center"><em>Zwei Zellen mit unterschiedlicher Sicht auf denselben Knoten werden zu einem Ergebnis zusammengeführt, der Konflikt wird aufgeführt.</em></p>
+
 ## 🔒 Sicherheit und Schutz
 
 | Bedrohung | Abwehr | Wo |
@@ -264,7 +274,7 @@ HYDRA-UMC-SWARM-SYNC/
 ├── tests/                     startup.rs: das Programm verweigert den Start bei unlesbarer Zustandsdatei, ungültigem maximalem Zeitsprung oder unbrauchbaren Gossip-Einstellungen
 ├── schemas/                   mitgelieferte JSON-Schemas der SDK-Verträge
 ├── docs/                      Dokumente des Projekts
-├── images/                    Banner und Bilder der README
+├── images/                    README-Banner und Screenshots
 ├── systemd/                   Dienst-Unit
 ├── tools/                     Projektwerkzeuge und CI-Prüfungen
 ├── .github/                   CI-Workflow und Issue-Vorlagen

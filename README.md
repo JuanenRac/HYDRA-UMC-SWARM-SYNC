@@ -122,6 +122,16 @@ flowchart TD
 
 **Typed robot state.** What a node replicates under the key `robot_state/<robot_id>` is a `RobotState` of the SDK, not a free string: before it touches the map (`POST /reconcile` and `POST /merge`) the value must be JSON, pass the vendored schema (Draft 2020-12, formats checked), carry the `robot_id` of the key and a unit-length pose quaternion; otherwise the request is a `422`. A deletion is always accepted and every other key stays untyped. The missions are not typed yet.
 
+## 🖼️ Screenshots
+
+Captured on a test bench with made-up sample data and no real installation behind them.
+
+<p align="center">
+  <img src="images/screenshots/reconcile.png" alt="State reconciliation" width="100%">
+</p>
+
+<p align="center"><em>Two cells with different views of the same node are merged into one result, with the conflict listed.</em></p>
+
 ## 🔒 Security & Safety
 
 | Threat | Defence | Where |
@@ -258,7 +268,7 @@ HYDRA-UMC-SWARM-SYNC/
 ├── tests/                     startup.rs: the binary refuses to start on an unreadable state file, a bad max time jump or unusable gossip settings
 ├── schemas/                   vendored JSON Schemas of the SDK contracts
 ├── docs/                      documents of the project
-├── images/                    banner and the pictures of the README
+├── images/                    README banner and screenshots
 ├── systemd/                   service unit
 ├── tools/                     project tools and CI checks
 ├── .github/                   CI workflow and issue templates

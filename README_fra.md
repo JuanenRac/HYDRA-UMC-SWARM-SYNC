@@ -122,6 +122,16 @@ flowchart TD
 
 **État de robot typé.** Ce qu'un nœud réplique sous la clé `robot_state/<robot_id>` est un `RobotState` du SDK, pas une chaîne libre : avant de toucher la table (`POST /reconcile` et `POST /merge`), la valeur doit être du JSON, respecter le schéma embarqué (Draft 2020-12, formats vérifiés), porter le `robot_id` de la clé et un quaternion de pose de longueur 1 ; sinon la requête reçoit un `422`. Une suppression est toujours acceptée et toute autre clé reste non typée. Les missions ne sont pas encore typées.
 
+## 🖼️ Captures d'écran
+
+Capturées sur un banc d'essai avec des données d'exemple fictives et sans installation réelle derrière.
+
+<p align="center">
+  <img src="images/screenshots/reconcile.png" alt="Réconciliation des états" width="100%">
+</p>
+
+<p align="center"><em>Deux cellules ayant des vues différentes d'un même nœud sont fusionnées en un seul résultat, avec le conflit indiqué.</em></p>
+
 ## 🔒 Sécurité et protection
 
 | Menace | Défense | Où |
@@ -263,7 +273,7 @@ HYDRA-UMC-SWARM-SYNC/
 ├── tests/                     startup.rs : le binaire refuse de démarrer avec un fichier d'état illisible, un saut de temps maximal erroné ou des réglages de gossip inutilisables
 ├── schemas/                   schémas JSON des contrats du SDK embarqués
 ├── docs/                      documents du projet
-├── images/                    bannière et images du README
+├── images/                    Bannière et captures du README
 ├── systemd/                   unité de service
 ├── tools/                     outils du projet et vérifications de la CI
 ├── .github/                   workflow de CI et modèles de tickets
