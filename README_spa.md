@@ -122,6 +122,16 @@ flowchart TD
 
 **Estado de robot tipado.** Lo que un nodo replica bajo la clave `robot_state/<robot_id>` es un `RobotState` del SDK y no una cadena libre: antes de tocar el mapa (`POST /reconcile` y `POST /merge`) el valor debe ser JSON, cumplir el esquema incluido (Draft 2020-12, formatos comprobados), llevar el `robot_id` de la clave y un cuaternión de pose de longitud unidad; si no, la petición es un `422`. Un borrado siempre se acepta y cualquier otra clave sigue sin tipo. Las misiones aún no están tipadas.
 
+## 🖼️ Capturas de pantalla
+
+Capturadas en un banco de pruebas con datos de ejemplo inventados y sin ninguna instalación real detrás.
+
+<p align="center">
+  <img src="images/screenshots/reconcile.png" alt="Reconciliación de estados" width="100%">
+</p>
+
+<p align="center"><em>Dos celdas con vistas distintas del mismo nodo se funden en un único resultado, con el conflicto a la vista.</em></p>
+
 ## 🔒 Seguridad y protección
 
 | Amenaza | Defensa | Dónde |
@@ -262,7 +272,7 @@ HYDRA-UMC-SWARM-SYNC/
 ├── tests/                     startup.rs: el binario se niega a arrancar con un fichero de estado ilegible, un salto máximo de tiempo erróneo o ajustes de gossip inservibles
 ├── schemas/                   esquemas JSON de los contratos del SDK incluidos
 ├── docs/                      documentos del proyecto
-├── images/                    banner e imágenes del README
+├── images/                    Banner y capturas del README
 ├── systemd/                   unidad de servicio
 ├── tools/                     herramientas del proyecto y comprobaciones del CI
 ├── .github/                   flujo de CI y plantillas de incidencias

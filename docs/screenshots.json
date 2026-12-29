@@ -1,0 +1,27 @@
+{
+  "screens": [
+    {
+      "file": "reconcile.png",
+      "alt": {
+        "en": "State reconciliation",
+        "es": "Reconciliación de estados",
+        "fr": "Réconciliation des états",
+        "it": "Riconciliazione degli stati",
+        "de": "Zustandsabgleich",
+        "zh": "状态合并",
+        "ja": "状態の調停",
+        "pt": "Reconciliação de estados"
+      },
+      "caption": {
+        "en": "Two cells with different views of the same node are merged into one result, with the conflict listed.",
+        "es": "Dos celdas con vistas distintas del mismo nodo se funden en un único resultado, con el conflicto a la vista.",
+        "fr": "Deux cellules ayant des vues différentes d'un même nœud sont fusionnées en un seul résultat, avec le conflit indiqué.",
+        "it": "Due celle con viste diverse dello stesso nodo vengono unite in un unico risultato, con il conflitto elencato.",
+        "de": "Zwei Zellen mit unterschiedlicher Sicht auf denselben Knoten werden zu einem Ergebnis zusammengeführt, der Konflikt wird aufgeführt.",
+        "zh": "两个单元对同一节点的不同视图被合并为一个结果，并列出冲突。",
+        "ja": "同じノードを異なる状態で見ている二つのセルが一つの結果に統合され、競合が一覧表示されます。",
+        "pt": "Duas células com vistas diferentes do mesmo nó são fundidas num único resultado, com o conflito indicado."
+      }
+    }
+  ]
+}

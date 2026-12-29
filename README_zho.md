@@ -122,6 +122,16 @@ flowchart TD
 
 **带类型的机器人状态。** 节点在键 `robot_state/<robot_id>` 下复制的是 SDK 的 `RobotState`，而不是任意字符串：在触及映射之前（`POST /reconcile` 和 `POST /merge`），该值必须是 JSON，通过随附的模式（Draft 2020-12，校验格式），带有键中的 `robot_id` 和单位长度的位姿四元数；否则请求返回 `422`。删除始终被接受，其他键保持无类型。任务尚未加上类型。
 
+## 🖼️ 屏幕截图
+
+在测试台上使用虚构的示例数据截取，背后没有真实的安装。
+
+<p align="center">
+  <img src="images/screenshots/reconcile.png" alt="状态合并" width="100%">
+</p>
+
+<p align="center"><em>两个单元对同一节点的不同视图被合并为一个结果，并列出冲突。</em></p>
+
 ## 🔒 安全与防护
 
 | 威胁 | 防御 | 位置 |
@@ -256,7 +266,7 @@ HYDRA-UMC-SWARM-SYNC/
 ├── tests/                     startup.rs: 状态文件不可读、最大时间跳变无效或 gossip 设置不可用时,程序拒绝启动
 ├── schemas/                   随附的 SDK 契约 JSON 模式
 ├── docs/                      项目文档
-├── images/                    横幅和 README 的图片
+├── images/                    README 横幅和截图
 ├── systemd/                   服务单元
 ├── tools/                     项目工具和 CI 检查
 ├── .github/                   CI 工作流和 Issue 模板
