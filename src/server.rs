@@ -2247,6 +2247,58 @@ mod tests {
         assert!(raw.starts_with("HTTP/1.1 413"), "{raw}");
     }
 
+    /// Sends `request` as it is and gives back the start of the answer.
+    fn raw_exchange(port: u16, request: &[u8]) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        // the node may answer and close before everything is written
+        let _ = stream.write_all(request);
+        let mut buf = [0u8; 512];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        String::from_utf8_lossy(&buf[..n]).to_string()
+    }
+
+    #[test]
+    fn a_body_that_is_not_text_is_a_400_and_the_node_keeps_answering() {
+        let port = start_test_server();
+        let mut request =
+            b"POST /reconcile HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+                .to_vec();
+        request.extend_from_slice(&[0xff, 0xfe]);
+        let answer = raw_exchange(port, &request);
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        assert_eq!(get(port, "/stats").0, 200);
+    }
+
+    #[test]
+    fn a_chunked_body_over_the_limit_is_a_413() {
+        let port = start_test_server();
+        let body = vec![b' '; MAX_BODY_BYTES as usize + 1];
+        let mut request =
+            b"POST /reconcile HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                .to_vec();
+        request.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+        request.extend_from_slice(&body);
+        request.extend_from_slice(b"\r\n0\r\n\r\n");
+        let answer = raw_exchange(port, &request);
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+    }
+
+    #[test]
+    fn a_merge_that_cannot_be_saved_is_a_500_and_is_not_kept() {
+        let blocker =
+            std::env::temp_dir().join(format!("swarm-sync-blocker-{}", std::process::id()));
+        std::fs::write(&blocker, b"a file, not a directory").unwrap();
+        let port = start_test_server_with_state(Some(blocker.join("state.json")));
+        let scenario = r#"{"cells": [{"id": "a", "writer": 1, "writes": [{"key": "unsaved", "value": "1", "time": 1}]}]}"#;
+        let (status, body) = post(port, "/reconcile", scenario);
+        assert_eq!(status, 500, "{body}");
+        assert!(!get(port, "/state").1.contains("unsaved"));
+        let _ = std::fs::remove_file(&blocker);
+    }
+
     #[test]
     fn a_state_file_in_a_directory_that_does_not_exist_yet_is_created() {
         let dir = std::env::temp_dir().join(format!("swarm-sync-newdir-{}", std::process::id()));

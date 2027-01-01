@@ -368,6 +368,15 @@ mod tests {
     }
 
     #[test]
+    fn a_page_mark_that_is_not_one_is_refused_and_a_good_one_is_sent() {
+        let peer = serve_once(http("200 OK", br#"{"entries":[]}"#));
+        assert!(failure(pull_page(&peer, None, 10, Some("a b&x=1"))).contains("page mark"));
+        let (entries, next) = pull_page(&peer, None, 10, Some("6b31")).unwrap();
+        assert!(entries.is_empty());
+        assert_eq!(next, None);
+    }
+
+    #[test]
     fn time_probe_returns_the_four_instants_and_refuses_a_bad_answer() {
         let peer = serve_once(http("200 OK", br#"{"recv_us":5,"send_us":7}"#));
         let (t0, t1, t2, t3) = time_probe(&peer, Some("secret")).unwrap();

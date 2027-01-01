@@ -182,3 +182,93 @@ fn serve_refuses_a_misspelled_option_and_one_without_its_value() {
         assert_eq!(output.status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn serve_reads_the_whole_of_its_configuration_before_it_listens() {
+    let broken = scenario_file("clock-broken.json", "{nope");
+    let odd = scenario_file(
+        "clock-odd.json",
+        r#"{"clock_sync":{"enabled":true,"interval_ms":1}}"#,
+    );
+    let good = scenario_file("clock-good.json", r#"{"clock_sync":{"enabled":true}}"#);
+    // a state file that cannot be read fails the start after everything else was accepted
+    let unreadable = scenario_file("state-broken.json", "this is not a state file");
+    let cases: Vec<(Vec<String>, &str)> = vec![
+        (
+            vec!["--clock-sync-config".into(), "no-such-file.json".into()],
+            "could not read no-such-file.json",
+        ),
+        (
+            vec!["--clock-sync-config".into(), broken.display().to_string()],
+            "fatal: configuration:",
+        ),
+        (
+            vec!["--clock-sync-config".into(), odd.display().to_string()],
+            "interval_ms",
+        ),
+        (
+            vec![
+                "--clock-sync-config".into(),
+                good.display().to_string(),
+                "--state-file".into(),
+                unreadable.display().to_string(),
+            ],
+            "could not load state",
+        ),
+    ];
+    for (more, fragment) in cases {
+        let mut args = vec!["serve", "--port", "0"];
+        args.extend(more.iter().map(String::as_str));
+        let (code, _, stderr) = run(&args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert!(stderr.contains(fragment), "{args:?}: {stderr}");
+        assert!(!stderr.contains("HTTP API listening"), "{args:?}: {stderr}");
+    }
+}
+
+#[test]
+fn serve_with_a_short_secret_warns_and_refuses_when_asked_to_be_strict() {
+    let start = |more: &[&str]| {
+        let mut args = vec!["serve", "--port", "0"];
+        args.extend_from_slice(more);
+        let output = Command::new(env!("CARGO_BIN_EXE_hydra-umc-swarm-sync"))
+            .args(&args)
+            .env("SWARM_SYNC_SHARED_SECRET", "short")
+            .env_remove("SWARM_SYNC_STATE_FILE")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        )
+    };
+    let (code, stderr) = start(&["--strict-secret"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("(--strict-secret)"), "{stderr}");
+    let unreadable = scenario_file("state-short-secret.json", "this is not a state file");
+    let (code, stderr) = start(&["--state-file", &unreadable.display().to_string()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("warning:"), "{stderr}");
+}
+
+#[test]
+fn a_scenario_that_cannot_be_reconciled_and_a_reseal_that_cannot_be_written_exit_one() {
+    let empty = scenario_file("empty.json", r#"{"cells":[]}"#);
+    let (code, _, stderr) = run(&[&empty.to_string_lossy()]);
+    assert_eq!(code, Some(1), "{stderr}");
+
+    let state = scenario_file("reseal-in.json", "{nope");
+    let out = state.with_file_name("reseal-out.json");
+    let (code, _, stderr) = run(&[
+        "reseal",
+        "--state-file",
+        &state.to_string_lossy(),
+        "--out",
+        &out.to_string_lossy(),
+        "--map",
+        "1=ana",
+    ]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(!out.exists());
+}

@@ -248,6 +248,23 @@ mod tests {
     }
 
     #[test]
+    fn the_time_of_a_robot_state_is_read_in_every_form_of_the_date() {
+        let at = |text: &str| updated_at_ms(&format!(r#"{{"updated_at_utc": "{text}"}}"#));
+        assert_eq!(at("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(at("1970-01-01T00:00:01.5z"), Some(1_500));
+        assert_eq!(at("1970-01-01T00:00:00.0625Z"), Some(62));
+        assert_eq!(at("2024-03-01T00:00:00Z"), Some(1_709_251_200_000));
+        assert_eq!(at("2024-02-29T23:00:00-01:00"), Some(1_709_251_200_000));
+        assert_eq!(at("2024-03-01T01:30:00+01:30"), Some(1_709_251_200_000));
+        assert_eq!(at("2024-03-01T00:00:00"), None);
+        assert_eq!(at("2024-03-01T00:00:00.5"), None);
+        assert_eq!(at("2024-03-01T00:00:00 "), None);
+        assert_eq!(at("not a date"), None);
+        assert_eq!(at("1969-12-31T23:59:59Z"), None);
+        assert_eq!(updated_at_ms("{}"), None);
+    }
+
+    #[test]
     fn other_keys_are_not_typed() {
         assert_eq!(check_value("robot-1", "estop-cleared"), Ok(()));
         assert_eq!(check_value("missions/m-1", "anything at all"), Ok(()));
