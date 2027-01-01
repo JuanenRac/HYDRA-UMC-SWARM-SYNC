@@ -1034,7 +1034,7 @@ fn encode_hex_text(text: &str) -> String {
 }
 
 fn decode_hex_text(hex: &str) -> Option<String> {
-    if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+    if hex.len() % 2 != 0 || !hex.is_ascii() {
         return None;
     }
     let bytes = (0..hex.len())
