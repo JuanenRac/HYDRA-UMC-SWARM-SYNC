@@ -2290,8 +2290,10 @@ mod tests {
     fn a_merge_that_cannot_be_saved_is_a_500_and_is_not_kept() {
         let blocker =
             std::env::temp_dir().join(format!("swarm-sync-blocker-{}", std::process::id()));
-        std::fs::write(&blocker, b"a file, not a directory").unwrap();
+        let _ = std::fs::remove_file(&blocker);
         let port = start_test_server_with_state(Some(blocker.join("state.json")));
+        // the node starts with no state; then a file takes the place of the directory it would write into
+        std::fs::write(&blocker, b"a file, not a directory").unwrap();
         let scenario = r#"{"cells": [{"id": "a", "writer": 1, "writes": [{"key": "unsaved", "value": "1", "time": 1}]}]}"#;
         let (status, body) = post(port, "/reconcile", scenario);
         assert_eq!(status, 500, "{body}");
