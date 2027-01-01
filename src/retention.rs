@@ -36,9 +36,33 @@ pub type Expired = (String, u64, LamportTime, u64);
 pub struct DeletedAt {
     /// key -> (stamp of the tombstone the time belongs to, wall-clock ms of the delete)
     at: BTreeMap<String, (Stamp, u64)>,
+    /// (wall clock, monotonic clock) of the last look, in ms: how a correction of the wall clock is noticed
+    anchor: Option<(u64, u64)>,
 }
 
+/// A difference between the two clocks beyond this is a correction of the wall clock, not drift.
+const CLOCK_JUMP_MS: u64 = 60_000;
+
 impl DeletedAt {
+    /// Call before dating or expiring. A board that boots without the right time dates every tombstone with it; when the time is then
+    /// corrected the dates move with it, so the age of a tombstone stays the time that really passed.
+    pub fn follow_clock(&mut self, wall_ms: u64, monotonic_ms: u64) {
+        if let Some((wall, monotonic)) = self.anchor {
+            let expected = wall.saturating_add(monotonic_ms.saturating_sub(monotonic));
+            let jump = wall_ms.abs_diff(expected);
+            if jump > CLOCK_JUMP_MS {
+                for (_, at) in self.at.values_mut() {
+                    *at = if wall_ms > expected {
+                        at.saturating_add(jump)
+                    } else {
+                        at.saturating_sub(jump)
+                    };
+                }
+            }
+        }
+        self.anchor = Some((wall_ms, monotonic_ms));
+    }
+
     /// Brings the table in line with `state` after a change: every tombstone has a time, a time that belongs to an older tombstone of
     /// the key (or to a key that is live again) is forgotten. `hints` are the entries that arrived with the change, whose `deletedAtMs`
     /// is used for a tombstone with the same stamp; a time in the future is taken as `now`.
@@ -303,5 +327,17 @@ mod tests {
         let mut matching = vec![tomb("gone", 2, 2, Some(77))];
         table.attach(&mut matching);
         assert_eq!(matching[0].deleted_at_ms, Some(1_234), "ours wins");
+    }
+
+    #[test]
+    fn a_wall_clock_that_jumps_forward_does_not_expire_the_tombstones() {
+        let mut table = DeletedAt::default();
+        let state = map_with_tombstone();
+        table.follow_clock(1_000, 0);
+        table.observe(&state, &[], 1_000);
+        // the board gets the right time: months go by on the wall clock in a second of the process
+        let corrected = 10_000_000_000;
+        table.follow_clock(corrected, 1_000);
+        assert!(table.expired(&state, corrected, 60_000).is_empty());
     }
 }

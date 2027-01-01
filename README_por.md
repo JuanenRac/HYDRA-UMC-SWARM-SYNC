@@ -142,7 +142,7 @@ Capturadas numa bancada de testes com dados de exemplo inventados e sem qualquer
 |---|---|---|
 | Uma máquina da rede reescreve a visão que o enxame tem de si | `serve` recusa escutar num endereço que não seja de loopback sem `SWARM_SYNC_SHARED_SECRET` (código de saída 2); `--allow-anonymous` é uma escolha explícita de laboratório | `src/main.rs` |
 | Uma escrita com um tempo perto do máximo ganha todos os conflitos para sempre | Um pedido só pode avançar um tempo, no máximo, `--max-time-jump` para além do mais recente guardado, e uma geração, no máximo, `--max-generation-jump` (1000 por predefinição) para além da própria da chave | `src/entries.rs` |
-| Um pedido enorme ou lento deixa o nó sem serviço | Um corpo acima de 1 MiB é recusado com 413 antes de ser lido, e quatro threads atendem os pedidos, de modo que um envio lento prende apenas uma | `src/server.rs` |
+| Um pedido enorme ou lento deixa o nó sem serviço | Um corpo acima de 1 MiB é recusado com 413 antes de o programa o ler, 64 threads atendem os pedidos, um corpo tem 15 segundos para chegar e `/health` nunca espera por essas threads | `src/server.rs` |
 | Um corte de energia deixa um ficheiro de estado truncado | O estado é escrito num ficheiro temporário, forçado para o disco e renomeado por cima do real | `src/store.rs` |
 
 ## ⚙️ Configuração
@@ -255,6 +255,7 @@ HYDRA-UMC-SWARM-SYNC/
 │   └── store.rs               Persistência real opcional por nó (--state-file): um ficheiro de estado JSON à prova de falhas
 ├── scenarios/                 cenários de exemplo
 ├── tests/                     startup.rs: o binário recusa arrancar com um ficheiro de estado ilegível, um salto máximo de tempo errado ou definições de gossip inutilizáveis
+├── vendor/                    tiny_http com limites ao que um cliente retém
 ├── schemas/                   esquemas JSON dos contratos do SDK incluídos
 ├── docs/                      documentos do projeto
 ├── images/                    Banner e capturas do README

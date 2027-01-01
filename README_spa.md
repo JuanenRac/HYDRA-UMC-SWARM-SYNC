@@ -138,7 +138,7 @@ Capturadas en un banco de pruebas con datos de ejemplo inventados y sin ninguna 
 |---|---|---|
 | Una máquina de la red reescribe la visión que el enjambre tiene de sí mismo | `serve` se niega a escuchar en una dirección que no sea de bucle local sin `SWARM_SYNC_SHARED_SECRET` (código de salida 2); `--allow-anonymous` es una decisión explícita de laboratorio | `src/main.rs` |
 | Una escritura con un tiempo cercano al máximo gana todos los conflictos para siempre | Una petición puede adelantar un tiempo como mucho `--max-time-jump` sobre el más reciente guardado, y una generación como mucho `--max-generation-jump` (1000 por defecto) sobre la propia de la clave | `src/entries.rs` |
-| Una petición enorme o lenta deja sin servicio al nodo | Un cuerpo de más de 1 MiB se rechaza con 413 antes de leerlo, y cuatro hilos atienden las peticiones, así que una subida lenta solo retiene uno | `src/server.rs` |
+| Una petición enorme o lenta deja sin servicio al nodo | Un cuerpo de más de 1 MiB se rechaza con 413 antes de que el programa lo lea, 64 hilos atienden las peticiones, un cuerpo tiene 15 segundos para llegar y `/health` nunca espera a esos hilos | `src/server.rs` |
 | Un corte de corriente deja un fichero de estado truncado | El estado se escribe en un fichero temporal, se fuerza a disco y se renombra sobre el real | `src/store.rs` |
 
 ## ⚙️ Configuración
@@ -270,6 +270,7 @@ HYDRA-UMC-SWARM-SYNC/
 │   └── store.rs               Persistencia real y opcional por nodo (--state-file): un fichero de estado JSON a prueba de fallos
 ├── scenarios/                 escenarios de ejemplo
 ├── tests/                     startup.rs: el binario se niega a arrancar con un fichero de estado ilegible, un salto máximo de tiempo erróneo o ajustes de gossip inservibles
+├── vendor/                    tiny_http con límites a lo que retiene un cliente
 ├── schemas/                   esquemas JSON de los contratos del SDK incluidos
 ├── docs/                      documentos del proyecto
 ├── images/                    Banner y capturas del README

@@ -138,7 +138,7 @@ Capturées sur un banc d'essai avec des données d'exemple fictives et sans inst
 |---|---|---|
 | Une machine du réseau réécrit la vue que l'essaim a de lui-même | `serve` refuse d'écouter sur une adresse non locale sans `SWARM_SYNC_SHARED_SECRET` (code de sortie 2) ; `--allow-anonymous` est un choix de laboratoire explicite | `src/main.rs` |
 | Une écriture datée près du maximum gagne tous les conflits pour toujours | Une requête peut avancer un temps d'au plus `--max-time-jump` au-delà du plus récent détenu, et une génération d'au plus `--max-generation-jump` (1000 par défaut) au-delà de celle de la clé | `src/entries.rs` |
-| Une requête énorme ou lente paralyse le nœud | Un corps de plus de 1 MiB est refusé avec 413 avant d'être lu, et quatre fils servent les requêtes, si bien qu'un envoi lent n'en retient qu'un | `src/server.rs` |
+| Une requête énorme ou lente paralyse le nœud | Un corps de plus de 1 MiB est refusé avec 413 avant que le programme ne le lise, 64 fils servent les requêtes, un corps a 15 secondes pour arriver et `/health` n’attend jamais ces fils | `src/server.rs` |
 | Une coupure de courant laisse un fichier d'état tronqué | L'état est écrit dans un fichier temporaire, forcé sur disque puis renommé par-dessus le vrai | `src/store.rs` |
 
 ## ⚙️ Configuration
@@ -271,6 +271,7 @@ HYDRA-UMC-SWARM-SYNC/
 │   └── store.rs               Persistance réelle et optionnelle par nœud (--state-file) : un fichier d'état JSON résistant aux pannes
 ├── scenarios/                 scénarios d'exemple
 ├── tests/                     startup.rs : le binaire refuse de démarrer avec un fichier d'état illisible, un saut de temps maximal erroné ou des réglages de gossip inutilisables
+├── vendor/                    tiny_http avec des limites à ce qu’un client retient
 ├── schemas/                   schémas JSON des contrats du SDK embarqués
 ├── docs/                      documents du projet
 ├── images/                    Bannière et captures du README

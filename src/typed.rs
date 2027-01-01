@@ -138,6 +138,54 @@ pub fn check_generation(key: &str, value: &str, generation: u64) -> Result<(), S
     }
 }
 
+/// The `updated_at_utc` of a robot state in milliseconds since 1970, None when it is not there or not an RFC 3339 date and time.
+pub fn updated_at_ms(value: &str) -> Option<u64> {
+    let state: Value = serde_json::from_str(value).ok()?;
+    rfc3339_ms(state.get("updated_at_utc")?.as_str()?)
+}
+
+fn rfc3339_ms(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 || !text.is_ascii() {
+        return None;
+    }
+    let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    let mut at = 19;
+    let mut millis = 0;
+    if bytes[at] == b'.' {
+        at += 1;
+        let mut scale = 100;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            millis += i64::from(bytes[at] - b'0') * scale;
+            scale /= 10;
+            at += 1;
+        }
+    }
+    let offset_minutes = match *bytes.get(at)? {
+        b'Z' | b'z' => 0,
+        sign @ (b'+' | b'-') => {
+            let minutes = number(at + 1, at + 3)? * 60 + number(at + 4, at + 6)?;
+            if sign == b'+' {
+                minutes
+            } else {
+                -minutes
+            }
+        }
+        _ => return None,
+    };
+    // days since 1970-01-01 of a date of the Gregorian calendar, with March as the first month of the year
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let year_of_era = y - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let seconds = days * 86_400 + hour * 3_600 + (minute - offset_minutes) * 60 + second;
+    u64::try_from(seconds * 1_000 + millis).ok()
+}
+
 /// Why `value` cannot be the value of `key`; `Ok` for a key that is not typed (the map is untyped there) or a valid one.
 pub fn check_value(key: &str, value: &str) -> Result<(), String> {
     fenced_attempt(key, value)?;
@@ -197,6 +245,23 @@ mod tests {
     #[test]
     fn a_valid_robot_state_is_accepted() {
         assert_eq!(check_value("robot_state/arm-1", VALID), Ok(()));
+    }
+
+    #[test]
+    fn the_time_of_a_robot_state_is_read_in_every_form_of_the_date() {
+        let at = |text: &str| updated_at_ms(&format!(r#"{{"updated_at_utc": "{text}"}}"#));
+        assert_eq!(at("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(at("1970-01-01T00:00:01.5z"), Some(1_500));
+        assert_eq!(at("1970-01-01T00:00:00.0625Z"), Some(62));
+        assert_eq!(at("2024-03-01T00:00:00Z"), Some(1_709_251_200_000));
+        assert_eq!(at("2024-02-29T23:00:00-01:00"), Some(1_709_251_200_000));
+        assert_eq!(at("2024-03-01T01:30:00+01:30"), Some(1_709_251_200_000));
+        assert_eq!(at("2024-03-01T00:00:00"), None);
+        assert_eq!(at("2024-03-01T00:00:00.5"), None);
+        assert_eq!(at("2024-03-01T00:00:00 "), None);
+        assert_eq!(at("not a date"), None);
+        assert_eq!(at("1969-12-31T23:59:59Z"), None);
+        assert_eq!(updated_at_ms("{}"), None);
     }
 
     #[test]

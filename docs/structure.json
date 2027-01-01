@@ -290,6 +290,19 @@
           }
         },
         {
+          "name": "vendor/",
+          "desc": {
+            "en": "tiny_http with limits on what a client can hold",
+            "es": "tiny_http con límites a lo que retiene un cliente",
+            "de": "tiny_http mit Grenzen für Clients",
+            "fr": "tiny_http avec des limites à ce qu’un client retient",
+            "it": "tiny_http con limiti a ciò che un client trattiene",
+            "ja": "クライアントが占有できる量に上限を設けた tiny_http",
+            "zh": "限制客户端可占用资源的 tiny_http",
+            "pt": "tiny_http com limites ao que um cliente retém"
+          }
+        },
+        {
           "name": "schemas/",
           "desc": {
             "en": "vendored JSON Schemas of the SDK contracts",

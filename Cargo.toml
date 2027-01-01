@@ -29,3 +29,10 @@ tiny_http = "0.12"
 # The typed value of the keys `robot_state/<id>` (src/typed.rs): the same crate and version as the Rust client of the SDK, without its
 # network and TLS features - the schema is vendored, nothing is fetched.
 jsonschema = { version = "0.63", default-features = false }
+
+# tiny_http with limits on the body a request may announce and on slow connections (vendor/tiny_http/README.md)
+[patch.crates-io]
+tiny_http = { path = "vendor/tiny_http" }
+
+[workspace]
+exclude = ["vendor/tiny_http"]

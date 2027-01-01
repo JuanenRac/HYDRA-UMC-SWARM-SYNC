@@ -138,7 +138,7 @@ Captured on a test bench with made-up sample data and no real installation behin
 |---|---|---|
 | A machine on the network rewrites the swarm's view of itself | `serve` refuses to listen on a non-loopback address without `SWARM_SYNC_SHARED_SECRET` (exit code 2); `--allow-anonymous` is an explicit lab choice | `src/main.rs` |
 | A write stamped near the largest time wins every conflict for ever | A request may move a time at most `--max-time-jump` past the newest time held, and a generation at most `--max-generation-jump` (1000 by default) past the key's own | `src/entries.rs` |
-| A huge or slow request starves the node | A body over 1 MiB is refused with 413 before it is read, and four worker threads serve requests so one slow upload holds only one of them | `src/server.rs` |
+| A huge or slow request starves the node | A body over 1 MiB is refused with 413 before the program reads it, a pool of 64 threads serves the requests, a body has 15 seconds to arrive and `/health` never waits for the pool | `src/server.rs` |
 | A power cut leaves a truncated state file | The state is written to a temporary file, forced to disk and renamed over the real one | `src/store.rs` |
 
 ## ⚙️ Configuration
@@ -266,6 +266,7 @@ HYDRA-UMC-SWARM-SYNC/
 │   └── store.rs               Real opt-in per-node persistence (--state-file): a crash-safe JSON state file
 ├── scenarios/                 example scenarios
 ├── tests/                     startup.rs: the binary refuses to start on an unreadable state file, a bad max time jump or unusable gossip settings
+├── vendor/                    tiny_http with limits on what a client can hold
 ├── schemas/                   vendored JSON Schemas of the SDK contracts
 ├── docs/                      documents of the project
 ├── images/                    README banner and screenshots

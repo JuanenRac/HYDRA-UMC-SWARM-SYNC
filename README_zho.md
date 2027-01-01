@@ -138,7 +138,7 @@ flowchart TD
 |---|---|---|
 | 网络上的某台机器改写群体对自身的视图 | 没有 `SWARM_SYNC_SHARED_SECRET` 时，`serve` 拒绝在非回环地址上监听（退出码 2）；`--allow-anonymous` 是明确的实验室选择 | `src/main.rs` |
 | 时间戳接近最大值的写入将永远赢得所有冲突 | 一次请求最多只能把时间推进到已持有的最新时间之后 `--max-time-jump`，把代数推进到该键自身代数之后 `--max-generation-jump`（默认 1000） | `src/entries.rs` |
-| 巨大或缓慢的请求拖垮节点 | 超过 1 MiB 的请求体在读取前即以 413 拒绝，四个工作线程处理请求，因此缓慢的上传只占用其中一个 | `src/server.rs` |
+| 巨大或缓慢的请求拖垮节点 | 超过 1 MiB 的请求体在程序读取前即以 413 拒绝，64 个线程处理请求，请求体必须在 15 秒内到达，`/health` 从不等待这些线程 | `src/server.rs` |
 | 断电留下被截断的状态文件 | 状态先写入临时文件，强制落盘，再重命名覆盖真实文件 | `src/store.rs` |
 
 ## ⚙️ 配置
@@ -264,6 +264,7 @@ HYDRA-UMC-SWARM-SYNC/
 │   └── store.rs               真实的、可选的按节点持久化(--state-file):抗崩溃的 JSON 状态文件
 ├── scenarios/                 示例场景
 ├── tests/                     startup.rs: 状态文件不可读、最大时间跳变无效或 gossip 设置不可用时,程序拒绝启动
+├── vendor/                    限制客户端可占用资源的 tiny_http
 ├── schemas/                   随附的 SDK 契约 JSON 模式
 ├── docs/                      项目文档
 ├── images/                    README 横幅和截图
