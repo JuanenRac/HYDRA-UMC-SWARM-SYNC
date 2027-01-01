@@ -138,7 +138,7 @@ Catturate su un banco di prova con dati di esempio inventati e senza alcuna inst
 |---|---|---|
 | Una macchina della rete riscrive la visione che lo sciame ha di sé | `serve` rifiuta di ascoltare su un indirizzo non loopback senza `SWARM_SYNC_SHARED_SECRET` (codice di uscita 2); `--allow-anonymous` è una scelta esplicita di laboratorio | `src/main.rs` |
 | Una scrittura con un tempo vicino al massimo vince ogni conflitto per sempre | Una richiesta può spostare un tempo al massimo di `--max-time-jump` oltre il più recente mantenuto, e una generazione al massimo di `--max-generation-jump` (1000 per impostazione predefinita) oltre quella della chiave | `src/entries.rs` |
-| Una richiesta enorme o lenta blocca il nodo | Un corpo oltre 1 MiB è rifiutato con 413 prima di essere letto, e quattro thread servono le richieste, così un upload lento ne trattiene uno solo | `src/server.rs` |
+| Una richiesta enorme o lenta blocca il nodo | Un corpo oltre 1 MiB è rifiutato con 413 prima che il programma lo legga, 64 thread servono le richieste, un corpo ha 15 secondi per arrivare e `/health` non aspetta mai quei thread | `src/server.rs` |
 | Un'interruzione di corrente lascia un file di stato troncato | Lo stato viene scritto in un file temporaneo, forzato su disco e rinominato sopra quello reale | `src/store.rs` |
 
 ## ⚙️ Configurazione
@@ -269,6 +269,7 @@ HYDRA-UMC-SWARM-SYNC/
 │   └── store.rs               Persistenza reale e opzionale per nodo (--state-file): un file di stato JSON a prova di crash
 ├── scenarios/                 scenari di esempio
 ├── tests/                     startup.rs: il binario rifiuta di avviarsi con un file di stato illeggibile, un salto di tempo massimo errato o impostazioni gossip inutilizzabili
+├── vendor/                    tiny_http con limiti a ciò che un client trattiene
 ├── schemas/                   schemi JSON dei contratti dell'SDK inclusi
 ├── docs/                      documenti del progetto
 ├── images/                    Banner e schermate del README

@@ -177,11 +177,36 @@ fn exchange(
 #[derive(serde::Deserialize)]
 struct FullState {
     entries: Vec<StampedEntry>,
+    /// where the next page starts; absent in the last one and from a peer that does not page
+    #[serde(default)]
+    next: Option<String>,
 }
 
 /// The full state of a peer.
+#[cfg(test)]
 pub fn pull(peer: &Peer, token: Option<&str>) -> Result<Vec<StampedEntry>, String> {
-    let response = exchange(peer, "GET", "/state?full=1", token, None)?;
+    Ok(pull_page(peer, token, usize::MAX, None)?.0)
+}
+
+/// One page of the state of a peer and where the next one starts. A peer that does not page answers everything at once.
+pub fn pull_page(
+    peer: &Peer,
+    token: Option<&str>,
+    limit: usize,
+    after: Option<&str>,
+) -> Result<(Vec<StampedEntry>, Option<String>), String> {
+    let mut path = format!("/state?full=1&limit={limit}");
+    if let Some(after) = after {
+        if !after.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "{} sent a page mark that is not one",
+                peer.host_port
+            ));
+        }
+        path.push_str("&after=");
+        path.push_str(after);
+    }
+    let response = exchange(peer, "GET", &path, token, None)?;
     if response.status != 200 {
         return Err(format!(
             "{} answered HTTP {}",
@@ -190,7 +215,7 @@ pub fn pull(peer: &Peer, token: Option<&str>) -> Result<Vec<StampedEntry>, Strin
     }
     let state: FullState = serde_json::from_slice(&response.body)
         .map_err(|e| format!("{} sent a state that is not readable: {e}", peer.host_port))?;
-    Ok(state.entries)
+    Ok((state.entries, state.next))
 }
 
 #[derive(serde::Deserialize)]

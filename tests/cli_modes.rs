@@ -167,3 +167,18 @@ fn a_peer_without_a_secret_is_warned_about_and_the_environment_secret_is_never_e
         "{stderr}"
     );
 }
+
+#[test]
+fn serve_refuses_a_misspelled_option_and_one_without_its_value() {
+    for args in [
+        vec!["serve", "--port", "0", "--identity-key-file"],
+        vec!["serve", "--port", "0", "--strict-secrets"],
+        vec!["serve", "--port", "0", "--state-file", "--strict-secret"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_hydra-umc-swarm-sync"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}

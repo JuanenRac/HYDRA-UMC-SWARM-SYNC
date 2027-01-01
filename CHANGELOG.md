@@ -4,6 +4,24 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- A request that announced an enormous body could end the process: the HTTP library now throws an unread body away through a small fixed buffer (a patched copy in `vendor/tiny_http`).
+- A few request bodies that never arrived held every worker thread: requests are served by a larger pool, a body has a deadline, and `GET /health` never waits for the pool.
+- A journal line cut by a power loss, or by a write that failed, no longer stops the node from starting or spoils the next line.
+- Replication no longer stops for good when one entry is invalid or collides: that entry is set aside and counted, and the rest of the exchange goes on.
+- The state is exchanged in pages, so a state larger than the body limit still replicates.
+- A deletion made through `/reconcile` is no longer undone by an older value of a peer.
+- `/reconcile` applies the typed checks of `/merge`, refuses a zone reservation that another holder has live and a robot state older than the stored one (`409`), and limits the number of cells and writes.
+- Tombstones do not expire early when the wall clock jumps.
+- With only the key of the SERVER configured the Host check stays on and `POST /merge` from an anonymous caller is refused.
+- `serve` ends with status 2 on an unknown or incomplete option.
+
+### Added
+
+- `--bootstrap` to take over the state of the peers when a node starts empty, and `--robot-state-stale-ms`.
+- `GET /state?ages=1`, paging of `GET /state?full=1`, and the health of the replication in `/health` and `/stats`.
+
 ### Changed
 
 - The README files in the eight languages state the current number of automated tests, 257.

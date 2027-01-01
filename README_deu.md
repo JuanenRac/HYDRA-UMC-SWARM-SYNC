@@ -138,7 +138,7 @@ Aufgenommen auf einem Prüfstand mit erfundenen Beispieldaten und ohne eine echt
 |---|---|---|
 | Ein Rechner im Netz schreibt die Sicht des Schwarms auf sich selbst um | `serve` weigert sich, auf einer Nicht-Loopback-Adresse ohne `SWARM_SYNC_SHARED_SECRET` zu lauschen (Exit-Code 2); `--allow-anonymous` ist eine ausdrückliche Laborentscheidung | `src/main.rs` |
 | Ein Schreibvorgang mit einer Zeit nahe dem Maximum gewinnt für immer jeden Konflikt | Eine Anfrage darf eine Zeit höchstens `--max-time-jump` über die neueste gehaltene Zeit hinaus verschieben und eine Generation höchstens `--max-generation-jump` (Standard 1000) über die eigene des Schlüssels | `src/entries.rs` |
-| Eine riesige oder langsame Anfrage legt den Knoten lahm | Ein Body über 1 MiB wird vor dem Lesen mit 413 abgelehnt, und vier Arbeitsthreads bedienen Anfragen, sodass ein langsamer Upload nur einen davon blockiert | `src/server.rs` |
+| Eine riesige oder langsame Anfrage legt den Knoten lahm | Ein Body über 1 MiB wird mit 413 abgelehnt, bevor das Programm ihn liest, 64 Threads bedienen die Anfragen, ein Body hat 15 Sekunden zum Ankommen und `/health` wartet nie auf diese Threads | `src/server.rs` |
 | Ein Stromausfall hinterlässt eine abgeschnittene Zustandsdatei | Der Zustand wird in eine temporäre Datei geschrieben, auf die Platte gezwungen und über die echte umbenannt | `src/store.rs` |
 
 ## ⚙️ Konfiguration
@@ -272,6 +272,7 @@ HYDRA-UMC-SWARM-SYNC/
 │   └── store.rs               Echte optionale Persistenz pro Knoten (--state-file): eine absturzsichere JSON-Zustandsdatei
 ├── scenarios/                 Beispielszenarien
 ├── tests/                     startup.rs: das Programm verweigert den Start bei unlesbarer Zustandsdatei, ungültigem maximalem Zeitsprung oder unbrauchbaren Gossip-Einstellungen
+├── vendor/                    tiny_http mit Grenzen für Clients
 ├── schemas/                   mitgelieferte JSON-Schemas der SDK-Verträge
 ├── docs/                      Dokumente des Projekts
 ├── images/                    README-Banner und Screenshots

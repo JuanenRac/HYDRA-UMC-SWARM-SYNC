@@ -108,12 +108,27 @@ fn replay_journal(path: &Path, map: &mut LwwMap<String, String>) -> io::Result<(
         Err(e) => return Err(e),
     };
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut cut = false;
     for (index, line) in lines.iter().enumerate() {
         match serde_json::from_str::<PersistedEntry>(line) {
             Ok(entry) => restore(map, entry),
-            Err(_) if index + 1 == lines.len() && !raw.ends_with('\n') => {}
+            Err(_) if index + 1 == lines.len() && !raw.ends_with('\n') => cut = true,
             Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
         }
+    }
+    // the next append must start on a line of its own: a cut line is taken out of the file, a complete one without its newline gets it
+    if !raw.is_empty() && !raw.ends_with('\n') {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .append(!cut)
+            .write(true)
+            .open(journal_path(path))?;
+        if cut {
+            file.set_len(raw.rfind('\n').map_or(0, |at| at + 1) as u64)?;
+        } else {
+            file.write_all(b"\n")?;
+        }
+        file.sync_all()?;
     }
     Ok(())
 }
@@ -181,8 +196,15 @@ pub fn save_changed(
             .create(true)
             .append(true)
             .open(&journal)?;
-        file.write_all(lines.as_bytes())?;
-        file.sync_all()?;
+        let before = file.metadata()?.len();
+        // an append that fails half way (a full disk) is taken back, or the next one would be glued to what is left of it
+        if let Err(e) = file
+            .write_all(lines.as_bytes())
+            .and_then(|()| file.sync_all())
+        {
+            let _ = file.set_len(before);
+            return Err(e);
+        }
     }
     if fs::metadata(&journal)?.len() > compact_after_bytes {
         save(path, after)?;
@@ -645,6 +667,25 @@ mod journal_tests {
             .map(|_| ())
             .expect_err("a damaged line must be refused");
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_journal_cut_by_a_power_loss_keeps_taking_writes() {
+        let dir = dir("cut-line");
+        let path = dir.join("state.json");
+        let mut state = map_with(&[("a", "1", 1)]);
+        save(&path, &state).unwrap();
+        state.set("b".to_string(), "2".to_string(), LamportTime(2), 1);
+        save_changed(&path, &state, &["b".to_string()], 1 << 20).unwrap();
+        let mut journal = fs::read_to_string(journal_path(&path)).unwrap();
+        journal.push_str("{\"key\":\"c");
+        fs::write(journal_path(&path), journal).unwrap();
+        let mut loaded = load(&path).unwrap();
+        loaded.set("d".to_string(), "4".to_string(), LamportTime(4), 1);
+        save_changed(&path, &loaded, &["d".to_string()], 1 << 20).unwrap();
+        let again = load(&path).expect("the journal still loads after a write past the cut line");
+        assert_eq!(again.snapshot(), loaded.snapshot());
         fs::remove_dir_all(&dir).ok();
     }
 }

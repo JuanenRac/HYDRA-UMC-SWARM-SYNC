@@ -99,50 +99,110 @@ pub fn check_entries(
         .map_or(0, |t| t.0)
         .saturating_add(max_time_jump);
     for entry in entries {
-        if entry.key.is_empty()
-            || entry.key.len() > MAX_KEY_BYTES
-            || entry.key.chars().any(char::is_control)
-        {
-            return Err(invalid(
-                &entry.key,
-                "the key is empty, too long or holds control characters",
-            ));
-        }
-        if entry
-            .value
-            .as_ref()
-            .is_some_and(|v| v.len() > MAX_VALUE_BYTES)
-        {
-            return Err(invalid(&entry.key, "the value is too long"));
-        }
-        if let Some(value) = &entry.value {
-            crate::typed::check_value(&entry.key, value)
-                .map_err(|reason| invalid(&entry.key, &reason))?;
-            crate::typed::check_generation(&entry.key, value, entry.generation)
-                .map_err(|reason| invalid(&entry.key, &reason))?;
-        }
-        if entry.generation == 0 {
-            return Err(invalid(&entry.key, "the generation starts at 1"));
-        }
-        if entry.time > time_limit {
-            return Err(ReconcileError::StampTooFarAhead {
-                key: entry.key.clone(),
-                time: entry.time,
-                limit: time_limit,
-            });
-        }
-        let generation_limit = local
-            .generation_of(&entry.key)
-            .saturating_add(max_generation_jump);
-        if entry.generation > generation_limit {
-            return Err(ReconcileError::GenerationTooFarAhead {
-                key: entry.key.clone(),
-                generation: entry.generation,
-                limit: generation_limit,
-            });
-        }
+        check_entry(entry, local, time_limit, max_generation_jump)?;
     }
     Ok(())
+}
+
+/// Why a key and value cannot be held by any node, whatever the route they came by. `/reconcile` applies the same limits as `/merge`, so
+/// that a node never stores what no other node will take.
+pub fn content_problem(key: &str, value: Option<&str>) -> Option<&'static str> {
+    if key.is_empty() || key.len() > MAX_KEY_BYTES || key.chars().any(char::is_control) {
+        return Some("the key is empty, too long or holds control characters");
+    }
+    if value.is_some_and(|v| v.len() > MAX_VALUE_BYTES) {
+        return Some("the value is too long");
+    }
+    None
+}
+
+/// The checks of one entry. `time_limit` is the latest time accepted.
+fn check_entry(
+    entry: &StampedEntry,
+    local: &LwwMap<String, String>,
+    time_limit: u64,
+    max_generation_jump: u64,
+) -> Result<(), ReconcileError> {
+    if let Some(reason) = content_problem(&entry.key, entry.value.as_deref()) {
+        return Err(invalid(&entry.key, reason));
+    }
+    if let Some(value) = &entry.value {
+        crate::typed::check_value(&entry.key, value)
+            .map_err(|reason| invalid(&entry.key, &reason))?;
+        crate::typed::check_generation(&entry.key, value, entry.generation)
+            .map_err(|reason| invalid(&entry.key, &reason))?;
+    }
+    if entry.generation == 0 {
+        return Err(invalid(&entry.key, "the generation starts at 1"));
+    }
+    if entry.time > time_limit {
+        return Err(ReconcileError::StampTooFarAhead {
+            key: entry.key.clone(),
+            time: entry.time,
+            limit: time_limit,
+        });
+    }
+    let generation_limit = local
+        .generation_of(&entry.key)
+        .saturating_add(max_generation_jump);
+    if entry.generation > generation_limit {
+        return Err(ReconcileError::GenerationTooFarAhead {
+            key: entry.key.clone(),
+            generation: entry.generation,
+            limit: generation_limit,
+        });
+    }
+    Ok(())
+}
+
+/// What a peer sent, split into what this node can merge and what it sets aside: one bad entry must not stop the rest of the exchange.
+/// Returns the good entries, how many were set aside and why the first of them was.
+pub fn sort_out(
+    entries: Vec<StampedEntry>,
+    local: &LwwMap<String, String>,
+    max_time_jump: u64,
+    max_generation_jump: u64,
+) -> (Vec<StampedEntry>, usize, Option<String>) {
+    let time_limit = local
+        .max_time()
+        .map_or(0, |t| t.0)
+        .saturating_add(max_time_jump);
+    let mut good: Vec<StampedEntry> = Vec::with_capacity(entries.len());
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut set_aside, mut first_reason) = (0, None);
+    for entry in entries {
+        let stamp = (entry.generation, entry.time, entry.writer);
+        // two values under one stamp are the collision the merge refuses as a whole: the entry that brings the second one stays out
+        let against_local =
+            local
+                .stamped_entry(&entry.key)
+                .is_some_and(|(value, time, writer, generation)| {
+                    (generation, time.0, writer) == stamp && value != entry.value
+                });
+        let against_batch = seen.get(&entry.key).is_some_and(|&i| {
+            let other = &good[i];
+            (other.generation, other.time, other.writer) == stamp && other.value != entry.value
+        });
+        let refused = match check_entry(&entry, local, time_limit, max_generation_jump) {
+            Err(e) => Some(e.to_string()),
+            Ok(()) if against_local || against_batch => Some(format!(
+                "entry {:?} has the stamp of another value",
+                entry.key
+            )),
+            Ok(()) => None,
+        };
+        match refused {
+            Some(reason) => {
+                set_aside += 1;
+                first_reason.get_or_insert(reason);
+            }
+            None => {
+                seen.insert(entry.key.clone(), good.len());
+                good.push(entry);
+            }
+        }
+    }
+    (good, set_aside, first_reason)
 }
 
 /// The entries of a request as a map with the exact stamps they carry.
@@ -731,5 +791,26 @@ mod in_place_tests {
                 _ => panic!("the two merges disagree about whether the request is refused"),
             }
         }
+    }
+
+    #[test]
+    fn one_bad_entry_of_a_peer_is_set_aside_and_the_rest_goes_on() {
+        let entry = |key: &str, value: String| StampedEntry {
+            key: key.to_string(),
+            value: Some(value),
+            time: 1,
+            writer: 1,
+            generation: 1,
+            deleted_at_ms: None,
+        };
+        let entries = vec![
+            entry("big", "x".repeat(70 * 1024)),
+            entry("good", "1".into()),
+        ];
+        let (good, set_aside, why) = sort_out(entries, &LwwMap::new(), 1_000_000, 1_000);
+        assert_eq!(good.len(), 1);
+        assert_eq!(good[0].key, "good");
+        assert_eq!(set_aside, 1);
+        assert!(why.is_some());
     }
 }

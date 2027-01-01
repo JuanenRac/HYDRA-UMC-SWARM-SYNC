@@ -115,6 +115,10 @@ pub struct ReconcileOutput {
     pub next_local_time: u64,
 }
 
+/// The most cells and writes one scenario may carry.
+pub const MAX_CELLS: usize = 1_024;
+pub const MAX_WRITES: usize = 20_000;
+
 /// uses `set_checked` (not plain `set`) so two writes in this SAME
 /// cell's own `writes` list, for the same key at the identical (time,
 /// writer) stamp but with DIFFERENT values, are refused as the real
@@ -125,11 +129,24 @@ pub struct ReconcileOutput {
 /// before `reconcile_with_prior`'s own cross-cell merge ever ran).
 fn build_cell_map(
     cell: &Cell,
+    prior: &LwwMap<String, String>,
 ) -> Result<LwwMap<String, String>, IdentityCollision<String, String>> {
     let mut map = LwwMap::new();
     for w in &cell.writes {
         if w.deleted {
+            // a delete ends the life the node holds NOW: counted from the request alone, a delete sent on its own would rank below
+            // the very entry it deletes
+            let from_prior = match prior.stamped_entry(&w.key) {
+                Some((Some(_), _, _, generation)) => generation.saturating_add(1),
+                Some((None, _, _, generation)) => generation,
+                None => 1,
+            };
             map.remove(w.key.clone(), LamportTime(w.time), cell.writer);
+            if let Some((None, time, writer, generation)) = map.stamped_entry(&w.key) {
+                if from_prior > generation {
+                    map.restore_entry(w.key.clone(), None, time, writer, from_prior);
+                }
+            }
             continue;
         }
         if let Some(generation) = w.generation {
@@ -215,28 +232,31 @@ pub fn reconcile_with_prior(
         return Err(ReconcileError::NoCells);
     }
 
-    let mut maps: Vec<LwwMap<String, String>> = Vec::with_capacity(scenario.cells.len() + 1);
-    maps.push(prior);
-    for cell in &scenario.cells {
-        maps.push(build_cell_map(cell).map_err(ReconcileError::ImpossibleConflict)?);
+    let writes: usize = scenario.cells.iter().map(|c| c.writes.len()).sum();
+    if scenario.cells.len() > MAX_CELLS || writes > MAX_WRITES {
+        return Err(ReconcileError::InvalidEntry {
+            key: String::new(),
+            reason: format!("a scenario carries at most {MAX_CELLS} cells and {MAX_WRITES} writes"),
+        });
     }
 
+    let maps = scenario
+        .cells
+        .iter()
+        .map(|cell| build_cell_map(cell, &prior))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(ReconcileError::ImpossibleConflict)?;
+
+    // merged in place: a copy of the whole state for every cell would make a small request of many empty cells very expensive. A
+    // collision stops reconciliation at once; the caller's state is untouched because `prior` is a copy.
+    let mut merged_forward = prior;
     let mut conflicts: Vec<MergeConflict<String, String>> = Vec::new();
-    // try_fold (not fold) so a real IdentityCollision reported
-    // by merge_report stops reconciliation immediately - propagated via
-    // `?` below as ReconcileError::ImpossibleConflict, rather than being
-    // silently absorbed into a verdict that never explains what actually
-    // happened.
-    let merged_forward =
-        maps.iter()
-            .skip(1)
-            .try_fold(maps[0].clone(), |acc, m| -> Result<_, ReconcileError> {
-                let (merged, round_conflicts) = acc
-                    .merge_report(m)
-                    .map_err(ReconcileError::ImpossibleConflict)?;
-                conflicts.extend(round_conflicts);
-                Ok(merged)
-            })?;
+    for map in &maps {
+        let (round_conflicts, _) = merged_forward
+            .merge_report_in_place(map)
+            .map_err(ReconcileError::ImpossibleConflict)?;
+        conflicts.extend(round_conflicts);
+    }
     let merged_forward_snapshot: BTreeMap<String, String> = merged_forward.snapshot();
 
     let mut clock = LamportClock::new();

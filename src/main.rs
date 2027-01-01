@@ -55,7 +55,55 @@ fn find_flag(args: &[String], flag: &str) -> Option<String> {
         .cloned()
 }
 
+/// The options of `serve` that take a value, and those that do not.
+const SERVE_OPTIONS: [&str; 13] = [
+    "--addr",
+    "--port",
+    "--state-file",
+    "--max-time-jump",
+    "--max-generation-jump",
+    "--presence",
+    "--peer",
+    "--gossip-interval-ms",
+    "--tombstone-retention-ms",
+    "--journal-max-bytes",
+    "--clock-sync-config",
+    "--identity-key-file",
+    "--robot-state-stale-ms",
+];
+const SERVE_SWITCHES: [&str; 5] = [
+    "--allow-anonymous",
+    "--strict-secret",
+    "--stats-require-secret",
+    "--gossip-push",
+    "--bootstrap",
+];
+
+/// Every argument has to be one this command knows, with its value: a mistyped option must not start a node without what it was meant
+/// to turn on.
+fn argument_problem(args: &[String], with_value: &[&str], switches: &[&str]) -> Option<String> {
+    let mut i = 0;
+    while let Some(arg) = args.get(i) {
+        if switches.contains(&arg.as_str()) {
+            i += 1;
+        } else if with_value.contains(&arg.as_str()) {
+            match args.get(i + 1) {
+                Some(value) if !value.starts_with("--") => i += 2,
+                _ if arg == "--peer" => return Some(format!("{arg} needs an address")),
+                _ => return Some(format!("{arg} needs a value")),
+            }
+        } else {
+            return Some(format!("unknown argument {arg:?}"));
+        }
+    }
+    None
+}
+
 fn run_serve(args: &[String]) -> ExitCode {
+    if let Some(problem) = argument_problem(args, &SERVE_OPTIONS, &SERVE_SWITCHES) {
+        eprintln!("[swarm-sync] fatal: {problem}");
+        return ExitCode::from(2);
+    }
     let addr = find_flag(args, "--addr").unwrap_or_else(|| "127.0.0.1".to_string());
     let port = find_flag(args, "--port").unwrap_or_else(|| "8112".to_string());
     let bind_addr = format!("{addr}:{port}");
@@ -193,6 +241,20 @@ fn run_serve(args: &[String]) -> ExitCode {
         },
         None => None,
     };
+    let robot_state_stale_ms = match find_flag(args, "--robot-state-stale-ms") {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(n) if n >= 1 => n,
+            _ => {
+                eprintln!("[swarm-sync] fatal: --robot-state-stale-ms must be a whole number of at least 1, got {raw:?}");
+                return ExitCode::from(2);
+            }
+        },
+        None => server::DEFAULT_ROBOT_STATE_STALE_MS,
+    };
+    let bootstrap = args.iter().any(|a| a == "--bootstrap");
+    if identity_key.is_some() && shared_secret.is_none() && peer_secret.is_none() {
+        eprintln!("[swarm-sync] warning: --identity-key-file without SWARM_SYNC_SHARED_SECRET or SWARM_SYNC_PEER_SECRET: POST /merge is closed");
+    }
     // The measurement of the clock of the peers (and GET /time) is off unless the configuration file turns it on.
     // The same file opens `GET /metrics` with its `metrics` section (off unless enabled).
     let mut metrics = false;
@@ -317,6 +379,8 @@ fn run_serve(args: &[String]) -> ExitCode {
                     journal_max_bytes,
                     stats_require_secret,
                     peer_secret,
+                    bootstrap,
+                    robot_state_stale_ms,
                 },
             );
             ExitCode::SUCCESS
@@ -420,7 +484,7 @@ fn main() -> ExitCode {
     let Some(scenario_path) = args.get(1) else {
         eprintln!("Usage: hydra-umc-swarm-sync <scenario.json>");
         eprintln!(
-            "       hydra-umc-swarm-sync serve [--addr ADDR] [--port PORT] [--state-file PATH] [--max-time-jump N] [--max-generation-jump N] [--presence delete-wins|add-wins] [--peer URL]... [--gossip-interval-ms N] [--gossip-push] [--tombstone-retention-ms N] [--clock-sync-config FILE] [--identity-key-file FILE] [--allow-anonymous] [--strict-secret] [--stats-require-secret]\n       hydra-umc-swarm-sync writer-id USER\n       hydra-umc-swarm-sync reseal --state-file F --out G --map OLD=USER"
+            "       hydra-umc-swarm-sync serve [--addr ADDR] [--port PORT] [--state-file PATH] [--max-time-jump N] [--max-generation-jump N] [--presence delete-wins|add-wins] [--peer URL]... [--gossip-interval-ms N] [--gossip-push] [--bootstrap] [--robot-state-stale-ms N] [--journal-max-bytes N] [--tombstone-retention-ms N] [--clock-sync-config FILE] [--identity-key-file FILE] [--allow-anonymous] [--strict-secret] [--stats-require-secret]\n       hydra-umc-swarm-sync writer-id USER\n       hydra-umc-swarm-sync reseal --state-file F --out G --map OLD=USER"
         );
         eprintln!("See scenarios/example.json for the expected format.");
         return ExitCode::SUCCESS;

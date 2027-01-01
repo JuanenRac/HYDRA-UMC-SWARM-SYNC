@@ -23,7 +23,8 @@
 
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 use serde_json::json;
@@ -31,16 +32,32 @@ use tiny_http::{Header, Method, Response, Server};
 
 use crate::crdt::{LwwMap, MergeConflict};
 use crate::entries::{
-    check_entries, merge_entries_in_place, state_entries, MergeRequest, StampedEntry,
-    DEFAULT_MAX_GENERATION_JUMP,
+    check_entries, content_problem, merge_entries_in_place, sort_out, state_entries, MergeRequest,
+    StampedEntry, DEFAULT_MAX_GENERATION_JUMP,
 };
 use crate::gossip::{self, Peer};
 use crate::reconcile::{check_stamps, reconcile_with_prior, ReconcileError, Scenario};
 use crate::retention::DeletedAt;
 use crate::store;
 
-/// How many threads serve requests at the same time.
-const WORKER_THREADS: usize = 4;
+/// How many threads serve requests at the same time. A client that announces a body and does not send it holds one of them until its
+/// time is up, so there are many more than the merges that can really run together. `GET /health` never waits for one.
+const WORKER_THREADS: usize = 64;
+
+/// The longest a request body may take to arrive in all (a single read is already bounded by the 30 s of the connection).
+const BODY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A peer that failed this many rounds in a row is counted by `GET /health`.
+const FAILING_AFTER_ROUNDS: u64 = 3;
+
+/// The size a page of `GET /state?full=1&limit=N` and a push to a peer stay under.
+const PAGE_BYTES: usize = 900 * 1024;
+
+/// The entries asked of a peer in one page.
+const PULL_PAGE_ENTRIES: usize = 2_000;
+
+/// `--robot-state-stale-ms`: how old a robot state is before it is reported as stale.
+pub const DEFAULT_ROBOT_STATE_STALE_MS: u64 = 60_000;
 
 /// A reconcile scenario is the state of a few cells; a megabyte is far more
 /// than a fleet needs and far less than a body that exhausts the memory of a
@@ -282,6 +299,9 @@ struct Shared {
     deleted_at: Mutex<DeletedAt>,
     /// the signing key of HYDRA-UMC-SERVER: the writer of a `/reconcile` is then fixed by the token (see node_writer.rs)
     identity_key: Option<Vec<u8>>,
+    /// set while a node that started empty with `--bootstrap` has not yet taken the state of a peer
+    bootstrap: AtomicBool,
+    robot_stale_ms: u64,
 }
 
 /// What this node knows of its exchange with one peer.
@@ -292,6 +312,9 @@ struct PeerEvidence {
     last_error: Option<String>,
     entries_pulled: u64,
     entries_pushed: u64,
+    failures_in_a_row: u64,
+    /// entries of this peer that could not be merged and were left out, in all the rounds
+    entries_set_aside: u64,
 }
 
 /// The peers this node asks for their state, and how.
@@ -326,6 +349,10 @@ pub struct Extra {
     /// A secret for the exchange between peers only (`SWARM_SYNC_PEER_SECRET`). When set, `POST /merge` and `GET /state?full=1` accept it and nothing else (the shared
     /// secret stops being enough for those two routes), and this node's own gossip presents it. None (the default): the shared secret covers them, as before.
     pub peer_secret: Option<String>,
+    /// `--bootstrap`: a node that starts with an empty state takes the first state of a peer whatever its times and generations are.
+    pub bootstrap: bool,
+    /// `--robot-state-stale-ms`: how old a robot state is before `GET /state?ages=1` and `GET /stats` call it stale.
+    pub robot_state_stale_ms: u64,
 }
 
 /// The clock measurements: how, and against which peers.
@@ -355,6 +382,8 @@ impl Default for Extra {
             identity_key: None,
             journal_max_bytes: None,
             stats_require_secret: false,
+            bootstrap: false,
+            robot_state_stale_ms: DEFAULT_ROBOT_STATE_STALE_MS,
         }
     }
 }
@@ -407,11 +436,16 @@ pub fn run_with(
                     last_error: None,
                     entries_pulled: 0,
                     entries_pushed: 0,
+                    failures_in_a_row: 0,
+                    entries_set_aside: 0,
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let bootstrap = extra.bootstrap && initial_state.max_time().is_none();
     let shared = Arc::new(Shared {
+        bootstrap: AtomicBool::new(bootstrap),
+        robot_stale_ms: extra.robot_state_stale_ms,
         state: Mutex::new(initial_state),
         evidence: Mutex::new(SyncEvidence::default()),
         state_path,
@@ -453,21 +487,61 @@ pub fn run_with(
         let shared = Arc::clone(&shared);
         thread::spawn(move || gossip_loop(&shared, &config));
     }
-    let server = Arc::new(server);
-    for _ in 1..WORKER_THREADS {
-        let server = Arc::clone(&server);
+    let address = Arc::new(server.server_addr());
+    let (queue, waiting) = mpsc::channel::<tiny_http::Request>();
+    let waiting = Arc::new(Mutex::new(waiting));
+    for _ in 0..WORKER_THREADS {
+        let waiting = Arc::clone(&waiting);
+        let address = Arc::clone(&address);
         let shared = Arc::clone(&shared);
-        thread::spawn(move || serve(&server, &shared));
+        thread::spawn(move || {
+            let requests = std::iter::from_fn(|| waiting.lock().unwrap().recv().ok());
+            serve(requests, &address, &shared);
+        });
     }
-    serve(&server, &shared);
+    for request in server.incoming_requests() {
+        // the health check never queues behind the other routes
+        if request.method() == &Method::Get && request.url().split('?').next() == Some("/health") {
+            let address = Arc::clone(&address);
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || serve(std::iter::once(request), &address, &shared));
+        } else if queue.send(request).is_err() {
+            break;
+        }
+    }
 }
 
-fn serve(server: &Server, shared: &Shared) {
-    for request in server.incoming_requests() {
-        let credential = shared.shared_secret.is_some() || shared.identity_key.is_some();
-        let Some(mut request) =
-            crate::host_guard::screen(request, &server.server_addr(), credential)
-        else {
+/// Reads at most `limit` bytes of a body, giving up once `deadline` has passed since the first read.
+fn read_within(
+    reader: &mut dyn Read,
+    limit: u64,
+    deadline: std::time::Duration,
+) -> std::io::Result<Vec<u8>> {
+    let started = std::time::Instant::now();
+    let mut out = Vec::new();
+    let mut buffer = [0; 8 * 1024];
+    while (out.len() as u64) < limit {
+        if started.elapsed() > deadline {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let wanted = (limit - out.len() as u64).min(buffer.len() as u64) as usize;
+        match reader.read(&mut buffer[..wanted])? {
+            0 => break,
+            n => out.extend_from_slice(&buffer[..n]),
+        }
+    }
+    Ok(out)
+}
+
+fn serve(
+    requests: impl Iterator<Item = tiny_http::Request>,
+    address: &tiny_http::ListenAddr,
+    shared: &Shared,
+) {
+    for request in requests {
+        // only the shared secret closes the reads: with the key of the SERVER alone they stay open, so the Host check stays on
+        let credential = shared.shared_secret.is_some();
+        let Some(mut request) = crate::host_guard::screen(request, address, credential) else {
             continue;
         };
         let path = request.url().split('?').next().unwrap_or("").to_string();
@@ -493,6 +567,14 @@ fn serve(server: &Server, shared: &Shared) {
         }
 
         if path == "/health" && request.method() == &Method::Get {
+            let (peers, failing) = {
+                let peers = shared.gossip.lock().unwrap();
+                let failing = peers
+                    .iter()
+                    .filter(|p| p.failures_in_a_row >= FAILING_AFTER_ROUNDS)
+                    .count();
+                (peers.len(), failing)
+            };
             write_json(
                 request,
                 200,
@@ -500,6 +582,7 @@ fn serve(server: &Server, shared: &Shared) {
                     "status": "ok",
                     "name": "HYDRA-UMC-SWARM-SYNC",
                     "version": env!("CARGO_PKG_VERSION"),
+                    "replication": {"peers": peers, "failingPeers": failing},
                 }),
             );
             continue;
@@ -514,6 +597,12 @@ fn serve(server: &Server, shared: &Shared) {
                 continue;
             }
             let sync = shared.evidence.lock().unwrap().to_json(now_ms());
+            let robots = robot_ages(shared, now_ms());
+            let stale: Vec<&String> = robots
+                .iter()
+                .filter(|(_, (_, stale))| *stale)
+                .map(|(key, _)| key)
+                .collect();
             write_json(
                 request,
                 200,
@@ -523,6 +612,7 @@ fn serve(server: &Server, shared: &Shared) {
                     "sync": sync,
                     "peers": peers_json(shared, now_ms()),
                     "clock": clock_json(shared, now_ms()),
+                    "robots": {"count": robots.len(), "stale": stale},
                 }),
             );
             continue;
@@ -594,17 +684,62 @@ fn serve(server: &Server, shared: &Shared) {
                 .is_some_and(|(_, q)| q.split('&').any(|p| p == "full=1"))
             {
                 // every entry with its stamp, tombstones included: what a peer needs to merge
-                let entries =
+                let mut entries =
                     with_deletion_times(shared, state_entries(&shared.state.lock().unwrap()));
-                write_json(request, 200, &json!({ "entries": entries }));
+                // `limit` asks for a page (with `next` while there is more); without it the answer is the whole state, as before
+                let query = request.url().split_once('?').map_or("", |(_, q)| q);
+                let param = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name));
+                let Some(limit) = param("limit=").and_then(|v| v.parse::<usize>().ok()) else {
+                    write_json(request, 200, &json!({ "entries": entries }));
+                    continue;
+                };
+                if let Some(after) = param("after=").and_then(decode_hex_text) {
+                    entries.retain(|e| e.key > after);
+                }
+                let count = page_length(&entries, limit.max(1));
+                let next =
+                    (count < entries.len()).then(|| encode_hex_text(&entries[count - 1].key));
+                entries.truncate(count);
+                write_json(request, 200, &json!({ "entries": entries, "next": next }));
                 continue;
             }
             let snapshot = shared.state.lock().unwrap().snapshot();
+            if request
+                .url()
+                .split_once('?')
+                .is_some_and(|(_, q)| q.split('&').any(|p| p == "ages=1"))
+            {
+                let robots: serde_json::Map<String, serde_json::Value> =
+                    robot_ages(shared, now_ms())
+                        .into_iter()
+                        .map(|(key, (age, stale))| (key, json!({"ageMs": age, "stale": stale})))
+                        .collect();
+                write_json(
+                    request,
+                    200,
+                    &json!({"values": snapshot, "robots": robots, "staleAfterMs": shared.robot_stale_ms}),
+                );
+                continue;
+            }
             write_json(request, 200, &json!(snapshot));
             continue;
         }
         if !matches!(path.as_str(), "/reconcile" | "/merge") || request.method() != &Method::Post {
             write_json(request, 404, &json!({"error": "not found"}));
+            continue;
+        }
+        // With the key of the SERVER the writer of a /reconcile is fixed by its token; a /merge would let any caller write as any writer, so
+        // with no secret for it the route is closed.
+        if path == "/merge"
+            && shared.identity_key.is_some()
+            && shared.shared_secret.is_none()
+            && shared.peer_secret.is_none()
+        {
+            write_json(
+                request,
+                403,
+                &json!({"error": "POST /merge needs SWARM_SYNC_SHARED_SECRET or SWARM_SYNC_PEER_SECRET when --identity-key-file is set"}),
+            );
             continue;
         }
         // With the key of the SERVER a /reconcile is the write of one identified node: its token, not the shared secret, says who it is (a /merge is
@@ -651,9 +786,12 @@ fn serve(server: &Server, shared: &Shared) {
             );
             continue;
         }
-        let mut raw = String::new();
-        match Read::take(request.as_reader(), MAX_BODY_BYTES + 1).read_to_string(&mut raw) {
-            Ok(_) if raw.len() as u64 > MAX_BODY_BYTES => {
+        let read =
+            read_within(request.as_reader(), MAX_BODY_BYTES + 1, BODY_DEADLINE).and_then(|bytes| {
+                String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData.into())
+            });
+        let raw = match read {
+            Ok(raw) if raw.len() as u64 > MAX_BODY_BYTES => {
                 write_json(
                     request,
                     413,
@@ -661,7 +799,7 @@ fn serve(server: &Server, shared: &Shared) {
                 );
                 continue;
             }
-            Ok(_) => {}
+            Ok(raw) => raw,
             Err(e) => {
                 write_json(
                     request,
@@ -670,7 +808,7 @@ fn serve(server: &Server, shared: &Shared) {
                 );
                 continue;
             }
-        }
+        };
 
         if path == "/merge" {
             let merge: MergeRequest = match serde_json::from_str(&raw) {
@@ -757,6 +895,15 @@ fn reconcile_request(shared: &Shared, scenario: &Scenario) -> (u16, serde_json::
         return error_response(&e);
     }
     for cell in &scenario.cells {
+        for write in &cell.writes {
+            let value = (!write.deleted).then_some(write.value.as_str());
+            if let Some(reason) = content_problem(&write.key, value) {
+                return error_response(&ReconcileError::InvalidEntry {
+                    key: write.key.chars().take(64).collect(),
+                    reason: reason.to_string(),
+                });
+            }
+        }
         for write in cell.writes.iter().filter(|w| !w.deleted) {
             if let Err(reason) = crate::typed::check_value(&write.key, &write.value) {
                 return error_response(&ReconcileError::InvalidEntry {
@@ -786,10 +933,26 @@ fn reconcile_request(shared: &Shared, scenario: &Scenario) -> (u16, serde_json::
                     reason,
                 });
             }
+            if let Some(reason) = write_conflict(&state, &write.key, &write.value, now_ms()) {
+                return (409, json!({"error": reason, "key": write.key}));
+            }
         }
     }
     match reconcile_with_prior(scenario, state.clone()) {
         Ok((output, merged)) => {
+            // a reservation that lost was not granted: answering 200 would tell its writer that it holds the zone
+            let lost = scenario
+                .cells
+                .iter()
+                .flat_map(|c| &c.writes)
+                .filter(|w| !w.deleted && w.key.starts_with(crate::typed::ZONE_PREFIX))
+                .find(|w| merged.get(&w.key) != Some(&w.value));
+            if let Some(write) = lost {
+                return (
+                    409,
+                    json!({"error": "the reservation was not granted: the node holds a newer one", "key": write.key}),
+                );
+            }
             // Persist BEFORE responding success - a caller told "200
             // OK, merged" must be able to trust this node's own next
             // /reconcile (or a restart) actually remembers it. A
@@ -818,15 +981,103 @@ fn reconcile_request(shared: &Shared, scenario: &Scenario) -> (u16, serde_json::
     }
 }
 
+/// Why a write of `/reconcile` must not be taken, seen against what the node holds: a zone that somebody else still holds, or a robot
+/// state older than the one stored.
+fn write_conflict(
+    state: &LwwMap<String, String>,
+    key: &str,
+    value: &str,
+    now: u64,
+) -> Option<String> {
+    let held = state.get(&key.to_string())?;
+    let field = |text: &str, name: &str| -> Option<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(text)
+            .ok()?
+            .get(name)
+            .cloned()
+    };
+    if key.starts_with(crate::typed::ZONE_PREFIX) {
+        let expires = field(held, "expires_at_ms")?.as_u64()?;
+        let same_holder = field(held, "holder") == field(value, "holder");
+        let newer_attempt = field(value, "attempt")?.as_u64() > field(held, "attempt")?.as_u64();
+        return (expires > now && !same_holder && !newer_attempt).then(|| {
+            "the zone is reserved by another holder and the reservation has not expired".to_string()
+        });
+    }
+    if key.starts_with(crate::typed::ROBOT_STATE_PREFIX) {
+        let stored = crate::typed::updated_at_ms(held)?;
+        let written = crate::typed::updated_at_ms(value)?;
+        return (written < stored)
+            .then(|| "updated_at_utc is older than the state this node holds".to_string());
+    }
+    None
+}
+
+/// The age of every robot state, by key, and whether it is older than the limit.
+fn robot_ages(shared: &Shared, now: u64) -> std::collections::BTreeMap<String, (u64, bool)> {
+    shared
+        .state
+        .lock()
+        .unwrap()
+        .snapshot()
+        .into_iter()
+        .filter(|(key, _)| key.starts_with(crate::typed::ROBOT_STATE_PREFIX))
+        .filter_map(|(key, value)| {
+            let age = now.saturating_sub(crate::typed::updated_at_ms(&value)?);
+            Some((key, (age, age > shared.robot_stale_ms)))
+        })
+        .collect()
+}
+
+fn encode_hex_text(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+fn decode_hex_text(hex: &str) -> Option<String> {
+    if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+        return None;
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+        .collect::<Result<Vec<u8>, _>>()
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// How many of the first `entries` go in one page: at most `limit` and about `PAGE_BYTES`, and always at least one.
+fn page_length(entries: &[StampedEntry], limit: usize) -> usize {
+    let mut bytes = 0;
+    let mut count = 0;
+    for entry in entries.iter().take(limit.min(crate::entries::MAX_ENTRIES)) {
+        bytes += serde_json::to_string(entry).map_or(0, |text| text.len() + 1);
+        if count > 0 && bytes > PAGE_BYTES {
+            break;
+        }
+        count += 1;
+    }
+    count
+}
+
 /// Merges stamped entries (from a peer or `POST /merge`) into the node's state, persists the result and answers with the status and body.
 fn merge_request(shared: &Shared, entries: &[StampedEntry]) -> (u16, serde_json::Value) {
-    let mut state = shared.state.lock().unwrap();
-    if let Err(e) = check_entries(
+    merge_within(
+        shared,
         entries,
-        &state,
         shared.max_time_jump,
         shared.max_generation_jump,
-    ) {
+    )
+}
+
+/// `merge_request` with the bounds given: a node that is taking its first state from a peer has none.
+fn merge_within(
+    shared: &Shared,
+    entries: &[StampedEntry],
+    max_time_jump: u64,
+    max_generation_jump: u64,
+) -> (u16, serde_json::Value) {
+    let mut state = shared.state.lock().unwrap();
+    if let Err(e) = check_entries(entries, &state, max_time_jump, max_generation_jump) {
         return error_response(&e);
     }
     // only the keys of the request can change: their entries are kept so that a state that cannot be written down is put back as it was
@@ -870,8 +1121,81 @@ fn peers_json(shared: &Shared, now: u64) -> serde_json::Value {
             "lastError": p.last_error,
             "entriesPulled": p.entries_pulled,
             "entriesPushed": p.entries_pushed,
+            "failuresInARow": p.failures_in_a_row,
+            "entriesSetAside": p.entries_set_aside,
         }))
         .collect::<Vec<_>>())
+}
+
+/// Pulls the state of one peer page by page and merges what can be merged. Returns (pulled, set aside, why the first was).
+fn pull_peer(
+    shared: &Shared,
+    peer: &Peer,
+    token: Option<&str>,
+) -> Result<(u64, u64, Option<String>), String> {
+    let bootstrap = shared.bootstrap.load(Ordering::SeqCst);
+    let (time_jump, generation_jump) = if bootstrap {
+        // an empty node has nothing to measure a jump from; the very end of the clock stays refused
+        (u64::MAX - 2, u64::MAX - 2)
+    } else {
+        (shared.max_time_jump, shared.max_generation_jump)
+    };
+    let (mut pulled, mut set_aside, mut first_reason) = (0, 0, None);
+    let mut after: Option<String> = None;
+    loop {
+        let (entries, next) = gossip::pull_page(peer, token, PULL_PAGE_ENTRIES, after.as_deref())?;
+        pulled += entries.len() as u64;
+        let (good, refused, reason) = sort_out(
+            entries,
+            &shared.state.lock().unwrap(),
+            time_jump,
+            generation_jump,
+        );
+        set_aside += refused as u64;
+        first_reason = first_reason.or(reason);
+        for chunk in good.chunks(crate::entries::MAX_ENTRIES) {
+            let (status, body) = merge_within(shared, chunk, time_jump, generation_jump);
+            if status != 200 {
+                return Err(format!(
+                    "the state of {} was not merged: {}",
+                    peer.host_port,
+                    body["error"].as_str().unwrap_or("refused")
+                ));
+            }
+        }
+        // a peer that answers the same page again would hold the round for ever
+        if next.is_none() || next == after {
+            break;
+        }
+        after = next;
+    }
+    if bootstrap && pulled > 0 {
+        shared.bootstrap.store(false, Ordering::SeqCst);
+    }
+    Ok((pulled, set_aside, first_reason))
+}
+
+/// Sends this node's state in pages a peer accepts. A page that is refused does not stop the ones after it.
+fn push_peer(shared: &Shared, peer: &Peer, token: Option<&str>) -> Result<u64, String> {
+    let mut ours = with_deletion_times(shared, state_entries(&shared.state.lock().unwrap()));
+    // what no node can take (kept from before these limits existed) is not worth a refused page
+    ours.retain(|e| content_problem(&e.key, e.value.as_deref()).is_none());
+    let (mut pushed, mut failure) = (0, None);
+    let mut rest = ours.as_slice();
+    while !rest.is_empty() {
+        let (page, later) = rest.split_at(page_length(rest, crate::entries::MAX_ENTRIES));
+        match gossip::push(peer, token, page) {
+            Ok(()) => pushed += page.len() as u64,
+            Err(e) => {
+                failure.get_or_insert(e);
+            }
+        }
+        rest = later;
+    }
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(pushed),
+    }
 }
 
 /// One round with every peer: pull their state and merge it, then (if asked) send ours. A peer that cannot be reached or whose state is
@@ -883,43 +1207,31 @@ fn gossip_round(shared: &Shared, config: &GossipConfig) {
         .as_deref()
         .or(shared.shared_secret.as_deref());
     for (index, peer) in config.peers.iter().enumerate() {
-        let outcome: Result<(u64, u64), String> = (|| {
-            let entries = gossip::pull(peer, token)?;
-            let pulled = entries.len() as u64;
-            if !entries.is_empty() {
-                let (status, body) = merge_request(shared, &entries);
-                if status != 200 {
-                    return Err(format!(
-                        "the state of {} was not merged: {}",
-                        peer.host_port,
-                        body["error"].as_str().unwrap_or("refused")
-                    ));
-                }
-            }
-            let mut pushed = 0;
-            if config.push {
-                let ours =
-                    with_deletion_times(shared, state_entries(&shared.state.lock().unwrap()));
-                if !ours.is_empty() {
-                    gossip::push(peer, token, &ours)?;
-                    pushed = ours.len() as u64;
-                }
-            }
-            Ok((pulled, pushed))
-        })();
+        let outcome = pull_peer(shared, peer, token).and_then(|(pulled, set_aside, reason)| {
+            let pushed = if config.push {
+                push_peer(shared, peer, token)?
+            } else {
+                0
+            };
+            Ok((pulled, pushed, set_aside, reason))
+        });
         let mut peers = shared.gossip.lock().unwrap();
         let evidence = &mut peers[index];
         evidence.rounds += 1;
         match outcome {
-            Ok((pulled, pushed)) => {
+            Ok((pulled, pushed, set_aside, reason)) => {
                 evidence.last_ok_ms = Some(now_ms());
-                evidence.last_error = None;
+                evidence.last_error = reason
+                    .map(|why| format!("{set_aside} entries were not merged, the first: {why}"));
+                evidence.failures_in_a_row = 0;
                 evidence.entries_pulled += pulled;
                 evidence.entries_pushed += pushed;
+                evidence.entries_set_aside += set_aside;
             }
             Err(e) => {
                 eprintln!("[swarm-sync] gossip with {}: {e}", evidence.address);
                 evidence.last_error = Some(e);
+                evidence.failures_in_a_row += 1;
             }
         }
     }
@@ -989,15 +1301,22 @@ fn clock_loop(shared: &Shared, clock: &ClockSync) {
     }
 }
 
+/// Milliseconds of the monotonic clock, from the first call: it does not move when the wall clock is corrected.
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
 /// With a retention window on, brings the table of deletion times in line with the state that was just stored; `hints` are the entries that
 /// came with the change (they may carry `deletedAtMs`). Called with the state lock held.
 fn note_deletions(shared: &Shared, state: &LwwMap<String, String>, hints: &[StampedEntry]) {
     if shared.retention_ms.is_some() {
-        shared
-            .deleted_at
-            .lock()
-            .unwrap()
-            .observe(state, hints, now_ms());
+        let mut table = shared.deleted_at.lock().unwrap();
+        table.follow_clock(now_ms(), monotonic_ms());
+        table.observe(state, hints, now_ms());
     }
 }
 
@@ -1017,6 +1336,7 @@ fn drop_expired_tombstones(shared: &Shared) {
     let mut state = shared.state.lock().unwrap();
     let now = now_ms();
     let mut table = shared.deleted_at.lock().unwrap();
+    table.follow_clock(now, monotonic_ms());
     let expired = table.expired(&state, now, retention_ms);
     if expired.is_empty() {
         return;
@@ -1827,8 +2147,16 @@ mod tests {
             "{{\"cells\":[],\"pad\":\"{}\"}}",
             "x".repeat(MAX_BODY_BYTES as usize)
         );
-        let (status, body) = post(port, "/reconcile", &big);
-        assert_eq!(status, 413, "{body}");
+        // the answer comes from the headers alone: the rest of the body is not sent, so that no reset of the connection eats the answer
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let head = format!(
+            "POST /reconcile HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            big.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        let mut status_line = [0u8; 12];
+        stream.read_exact(&mut status_line).unwrap();
+        assert_eq!(&status_line, b"HTTP/1.1 413");
         let (status, _) = get(port, "/stats");
         assert_eq!(status, 200);
     }
@@ -1904,7 +2232,7 @@ mod tests {
         let port = start_test_server();
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
             .unwrap();
         stream
             .write_all(
@@ -2305,6 +2633,8 @@ mod tests {
     fn gossip_to(peers: &[u16], push: bool) -> Extra {
         Extra {
             peer_secret: None,
+            bootstrap: false,
+            robot_state_stale_ms: DEFAULT_ROBOT_STATE_STALE_MS,
             max_generation_jump: DEFAULT_MAX_GENERATION_JUMP,
             gossip: Some(GossipConfig {
                 peers: peers
@@ -2660,6 +2990,8 @@ mod tests {
         let _ = secret_free;
         Extra {
             peer_secret: None,
+            bootstrap: false,
+            robot_state_stale_ms: DEFAULT_ROBOT_STATE_STALE_MS,
             max_generation_jump: DEFAULT_MAX_GENERATION_JUMP,
             gossip: None,
             clock: Some(ClockSync {
@@ -2740,5 +3072,156 @@ mod tests {
             stats["clock"]["peers"][0]["lastError"].is_string()
         });
         assert_eq!(get(node, "/health").0, 200);
+    }
+
+    fn state_of(port: u16) -> serde_json::Value {
+        serde_json::from_str(&get(port, "/state").1).unwrap()
+    }
+
+    fn one_write(writer: u64, write: &str) -> String {
+        format!(r#"{{"cells":[{{"id":"c{writer}","writer":{writer},"writes":[{write}]}}]}}"#)
+    }
+
+    #[test]
+    fn a_value_a_peer_would_refuse_is_refused_when_it_is_written() {
+        let port = start_test_server();
+        let big = "x".repeat(70 * 1024);
+        let scenario = one_write(1, &format!(r#"{{"key":"big","value":"{big}","time":1}}"#));
+        let (status, body) = post(port, "/reconcile", &scenario);
+        assert_eq!(status, 422, "{body}");
+        assert_eq!(state_of(port), json!({}));
+    }
+
+    #[test]
+    fn the_full_state_is_given_in_pages() {
+        let port = start_test_server();
+        for time in 1..=3 {
+            let write = format!(r#"{{"key":"k{time}","value":"v","time":{time}}}"#);
+            assert_eq!(post(port, "/reconcile", &one_write(1, &write)).0, 200);
+        }
+        let (_, first) = get(port, "/state?full=1&limit=2");
+        let first: serde_json::Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["entries"].as_array().unwrap().len(), 2);
+        let next = first["next"].as_str().expect("a cursor").to_string();
+        let (_, last) = get(port, &format!("/state?full=1&limit=2&after={next}"));
+        let last: serde_json::Value = serde_json::from_str(&last).unwrap();
+        assert_eq!(last["entries"].as_array().unwrap().len(), 1);
+        assert!(last["next"].is_null(), "{last}");
+    }
+
+    /// A POST whose announced body never arrives.
+    fn stuck(port: u16, announced: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let head = format!(
+            "POST /reconcile HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {announced}\r\n\r\n"
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream
+    }
+
+    fn health_answers_in_time(port: u16) -> bool {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut first = [0u8; 12];
+        stream.read_exact(&mut first).is_ok() && &first == b"HTTP/1.1 200"
+    }
+
+    #[test]
+    fn health_answers_while_many_bodies_never_arrive() {
+        let port = start_test_server();
+        let _held: Vec<TcpStream> = (0..80).map(|_| stuck(port, "500000")).collect();
+        thread::sleep(std::time::Duration::from_millis(300));
+        assert!(health_answers_in_time(port));
+    }
+
+    #[test]
+    fn a_body_announced_as_enormous_does_not_take_the_node_down() {
+        let port = start_test_server();
+        drop(stuck(port, "1000000000000000"));
+        thread::sleep(std::time::Duration::from_millis(300));
+        assert!(health_answers_in_time(port));
+    }
+
+    #[test]
+    fn a_delete_sent_on_its_own_removes_a_key_that_had_several_lives() {
+        let port = start_test_server();
+        let lives = r#"{"key":"k","value":"v","time":2},{"key":"k","deleted":true,"time":3},{"key":"k","value":"w","time":4}"#;
+        assert_eq!(post(port, "/reconcile", &one_write(1, lives)).0, 200);
+        assert_eq!(state_of(port), json!({"k": "w"}));
+        let delete = r#"{"key":"k","deleted":true,"time":6}"#;
+        assert_eq!(post(port, "/reconcile", &one_write(2, delete)).0, 200);
+        assert_eq!(state_of(port), json!({}));
+    }
+
+    #[test]
+    fn with_only_the_key_of_the_server_an_anonymous_merge_is_refused() {
+        let extra = Extra {
+            identity_key: Some(vec![7u8; 32]),
+            ..Extra::default()
+        };
+        let port = start_node(None, extra);
+        let entry = r#"{"entries":[{"key":"k","value":"v","time":1,"writer":2,"generation":1}]}"#;
+        let (status, body) = post(port, "/merge", entry);
+        assert_eq!(status, 403, "{body}");
+        assert_eq!(state_of(port), json!({}));
+    }
+
+    #[test]
+    fn a_zone_that_is_held_is_not_taken_by_another_holder() {
+        let port = start_test_server();
+        let far = 4_000_000_000_000u64;
+        let take = |holder: &str, writer: u64, time: u64| {
+            let value =
+                json!({"zone_id": "z", "holder": holder, "attempt": 0, "expires_at_ms": far})
+                    .to_string();
+            let write =
+                json!({"key": "zone_reservation/z", "value": value, "time": time, "generation": 1});
+            one_write(writer, &write.to_string())
+        };
+        assert_eq!(post(port, "/reconcile", &take("arm-1", 1, 5)).0, 200);
+        let (status, body) = post(port, "/reconcile", &take("arm-2", 2, 6));
+        assert_eq!(status, 409, "{body}");
+        assert!(state_of(port)["zone_reservation/z"]
+            .as_str()
+            .unwrap()
+            .contains("arm-1"));
+    }
+
+    #[test]
+    fn a_robot_that_stopped_reporting_is_marked_and_an_older_state_is_refused() {
+        let port = start_test_server();
+        let key = "robot_state/arm-1";
+        let (status, body) = post(
+            port,
+            "/reconcile",
+            &robot_state_scenario(key, ROBOT_STATE, 1),
+        );
+        assert_eq!(status, 200, "{body}");
+        let (_, ages) = get(port, "/state?ages=1");
+        let ages: serde_json::Value = serde_json::from_str(&ages).unwrap();
+        assert_eq!(ages["robots"][key]["stale"], true, "{ages}");
+        let older = ROBOT_STATE.replace("2024-01-01", "2023-01-01");
+        assert_ne!(older, ROBOT_STATE);
+        let (status, body) = post(port, "/reconcile", &robot_state_scenario(key, &older, 9));
+        assert_eq!(status, 409, "{body}");
+    }
+
+    #[test]
+    fn thousands_of_empty_cells_are_refused_instead_of_copying_the_state() {
+        let port = start_test_server();
+        let cells: Vec<String> = (0..2000)
+            .map(|i| format!(r#"{{"id":"c{i}","writer":1,"writes":[]}}"#))
+            .collect();
+        let (status, body) = post(
+            port,
+            "/reconcile",
+            &format!(r#"{{"cells":[{}]}}"#, cells.join(",")),
+        );
+        assert_eq!(status, 422, "{body}");
     }
 }
